@@ -192,11 +192,16 @@ end
 --- 0.13+, see :help remote-ssh). Not servers: kept out of list().
 ---@return sessman.Entry[]
 function M.hosts()
-  local ok, ssh = pcall(require, "vim.net._ssh")
-  local hosts = ok and type(ssh.get_hosts) == "function" and ssh.get_hosts() or {}
+  -- :connect ssh:// is Nvim 0.13+; 0.12's get_hosts() errors without a config
+  if fn.has("nvim-0.13") == 0 then
+    return {}
+  end
+  local ok, hosts = pcall(function()
+    return require("vim.net._ssh").get_hosts()
+  end)
   return vim.tbl_map(function(h)
     return { plain = true, host = true, name = "ssh://" .. h, sock = "ssh://" .. h }
-  end, hosts)
+  end, ok and type(hosts) == "table" and hosts or {})
 end
 
 --- The project you are in.

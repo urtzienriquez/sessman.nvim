@@ -2,6 +2,8 @@ local env = require("tests.helpers.env")
 
 describe("sessman://sessions", function()
   local sessman, connects
+  -- :connect ssh:// is Nvim 0.13+
+  local it_ssh = vim.fn.has("nvim-0.13") == 1 and it or pending
 
   before_each(function()
     env.setup()
@@ -165,7 +167,7 @@ describe("sessman://sessions", function()
     assert.equals(2, #vim.api.nvim_list_wins(), "focuses the existing window")
   end)
 
-  it("lists ~/.ssh/config hosts under Hosts; <CR> connects", function()
+  it_ssh("lists ~/.ssh/config hosts under Hosts; <CR> connects", function()
     env.hosts = { "myhost" }
     vim.cmd("Session")
     assert.same({ "  ssh://myhost" }, section("Hosts"))

@@ -2,6 +2,8 @@ local env = require("tests.helpers.env")
 
 describe(":Session / :S", function()
   local sessman, connects
+  -- :connect ssh:// is Nvim 0.13+
+  local it_ssh = vim.fn.has("nvim-0.13") == 1 and it or pending
 
   before_each(function()
     env.setup()
@@ -23,7 +25,7 @@ describe(":Session / :S", function()
     assert.equals("sessman://sessions", vim.api.nvim_buf_get_name(0))
   end)
 
-  it("connect takes ssh://host, completed from ~/.ssh/config", function()
+  it_ssh("connect takes ssh://host, completed from ~/.ssh/config", function()
     env.hosts = { "myhost" }
     assert.is_truthy(vim.tbl_contains(sessman.complete("", "Session connect "), "ssh://myhost"))
     vim.cmd("Session connect ssh://myhost")

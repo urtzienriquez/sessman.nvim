@@ -174,4 +174,13 @@ describe("model", function()
       assert.same({ "other:review" }, sessman.complete("orev", "Session delete orev"))
     end)
   end)
+
+  it("hosts() is empty when the ssh config can't be read (Nvim 0.12 errors)", function()
+    package.loaded["vim.net._ssh"] = {
+      get_hosts = function()
+        error("Cannot read ssh configuration file")
+      end,
+    }
+    assert.same({}, sessman.hosts())
+  end)
 end)
