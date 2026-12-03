@@ -23,6 +23,13 @@ describe(":Session / :S", function()
     assert.equals("sessman://sessions", vim.api.nvim_buf_get_name(0))
   end)
 
+  it("connect takes ssh://host, completed from ~/.ssh/config", function()
+    env.hosts = { "myhost" }
+    assert.is_truthy(vim.tbl_contains(sessman.complete("", "Session connect "), "ssh://myhost"))
+    vim.cmd("Session connect ssh://myhost")
+    assert.equals("ssh://myhost", connects[1].addr)
+  end)
+
   it("is strict: the first word is a subcommand", function()
     vim.cmd("Session coding")
     assert.matches("unknown subcommand 'coding'", last_error())

@@ -23,7 +23,8 @@ end
 local function details(s)
   local out = { s.current and "current" or nil }
   if s.plain then
-    return out[1] or ""
+    out[#out + 1] = s.ssh and "ssh" or nil
+    return table.concat(out, ", ")
   end
   out[#out + 1] = s.saved and ago(s.mtime or os.time()) or "not saved"
   if s.server and s.cwd and s.cwd ~= s.project then
@@ -37,7 +38,7 @@ local function pad(text, width)
   return text .. (" "):rep(width - fn.strdisplaywidth(text))
 end
 
---- Servers and Sessions (without a server) sections, one project:name line
+--- Servers, Sessions (without a server) and Hosts (ssh) sections, one project:name line
 --- each: the project you are in first, "global" last.
 ---@param buf integer
 function M.render(buf)
@@ -45,11 +46,15 @@ function M.render(buf)
   local here = sessman.here()
 
   local labels, rank = {}, {}
-  local sections = { { title = "Servers", list = {} }, { title = "Sessions", list = {} } }
+  local sections = { { title = "Servers", list = {} }, { title = "Sessions", list = {} }, { title = "Hosts", list = {} } }
   for _, s in ipairs(sessman.list()) do
     local project = sessman.project_of(s)
     labels[s], rank[s] = sessman.display(s), project == here and 0 or project and 1 or 2
     table.insert(sections[s.server and 1 or 2].list, s)
+  end
+  for _, s in ipairs(sessman.hosts()) do
+    labels[s], rank[s] = sessman.display(s), 0
+    table.insert(sections[3].list, s)
   end
 
   local cur = sessman.current()

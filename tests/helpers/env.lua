@@ -11,6 +11,7 @@ local originals = {
   state = vim.env.XDG_STATE_HOME,
   echo = vim.api.nvim_echo,
   confirm = vim.fn.confirm,
+  ssh = package.loaded["vim.net._ssh"],
 }
 
 --- Resolve symlinks (e.g. /tmp on some systems) so paths compare equal to
@@ -50,6 +51,14 @@ function M.setup()
   vim.env.XDG_DATA_HOME = M.root .. "/data"
   vim.env.XDG_STATE_HOME = M.root .. "/state"
 
+  -- ~/.ssh/config hosts: none, unless a test sets env.hosts
+  M.hosts = {}
+  package.loaded["vim.net._ssh"] = {
+    get_hosts = function()
+      return M.hosts
+    end,
+  }
+
   M.cwd = vim.fn.getcwd()
   vim.fn.chdir(M.project)
 
@@ -86,6 +95,7 @@ function M.teardown()
 
   vim.api.nvim_echo = originals.echo
   vim.fn.confirm = originals.confirm
+  package.loaded["vim.net._ssh"] = originals.ssh
   vim.env.XDG_RUNTIME_DIR = originals.run
   vim.env.XDG_CONFIG_HOME = originals.config
   vim.env.XDG_DATA_HOME = originals.data

@@ -165,6 +165,32 @@ describe("sessman://sessions", function()
     assert.equals(2, #vim.api.nvim_list_wins(), "focuses the existing window")
   end)
 
+  it("lists ~/.ssh/config hosts under Hosts; <CR> connects", function()
+    env.hosts = { "myhost" }
+    vim.cmd("Session")
+    assert.same({ "  ssh://myhost" }, section("Hosts"))
+    vim.fn.search("ssh://myhost")
+    env.feed("<CR>")
+    assert.equals("ssh://myhost", connects[1].addr)
+  end)
+
+  it("lists a detached remote-ssh session under Servers", function()
+    local job = vim.fn.jobstart({
+      vim.v.progpath,
+      "--clean",
+      "--headless",
+      "--listen",
+      vim.fn.stdpath("run") .. "/nvim-ssh.myhost.abc123",
+    })
+    vim.wait(2000, function()
+      return #vim.fn.globpath(vim.fn.stdpath("run"), "nvim-ssh.*", false, true) > 0
+    end)
+    vim.cmd("Session")
+    vim.fn.jobstop(job)
+    local servers = section("Servers")
+    assert.matches("^  ssh://myhost +ssh$", servers[#servers])
+  end)
+
   it("<CR> goes to the session under the cursor", function()
     vim.cmd("Session")
     goto_entry("Sessions", "coding")

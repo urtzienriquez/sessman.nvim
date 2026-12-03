@@ -97,7 +97,12 @@ subcommand. `:S` is the short form, like fugitive's `:G`; it isn't defined if
                         telescope, snacks, mini.pick...), shown as the
                         session name and then its project. Most recent first:
                         the first is where `:Session connect -` goes; plain
-                        ones last.
+                        ones last, then the ssh hosts (see below).
+
+:Session connect ssh://{host}
+                        |:connect| to Nvim on {host} over SSH, see
+                        |remote-ssh|. Completes the hosts in `~/.ssh/config`,
+                        as |:connect| does (Nvim 0.13+).
 
                                                                *:Session-load*
 :Session load {target}  Start a server that loads session {target} (like
@@ -192,6 +197,9 @@ SESSION BUFFER                                                *sessman-buffer*
     Sessions (2)
       ~/Documents/thesis:review  3d ago
       global:notes               5d ago
+
+    Hosts (1)
+      ssh://myserver
 <
 Session:        this server's session, or "(no session)".
 Project:        the project you are in: where new sessions go.
@@ -199,6 +207,11 @@ Servers         running Nvims: connecting is instant, and everything
                 (buffers, undo, terminals) is as you left it.
 Sessions        session files no server has: loading one starts a server
                 from the file, as it was at its last save.
+Hosts           the hosts in `~/.ssh/config`: <CR> runs
+                `:connect ssh://{host}` (|remote-ssh|, Nvim 0.13+).
+
+A remote-ssh session you detached from is listed under Servers as
+`ssh://{host}`, marked "ssh": <CR> attaches to it again.
 
 Each entry is written as in |sessman-targets|, `project:name` with the
 project's full path, so equal names in different projects are told apart.

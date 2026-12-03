@@ -110,8 +110,14 @@ local function plain_servers(managed_pids)
   end
   local out, seen = {}, {}
   for _, addr in ipairs(addrs) do
-    local pid = tonumber(fs.basename(addr):match("^nvim%.(%d+)%.%d+$"))
-    if pid and not seen[pid] and not managed_pids[pid] and alive(addr) then
+    local base = fs.basename(addr)
+    local pid = tonumber(base:match("^nvim%.(%d+)%.%d+$"))
+    -- A detached remote-ssh session: its local tunnel (:help remote-ssh)
+    local host = base:match("^nvim%-ssh%.(.+)%.%x+$")
+    if host and not seen[addr] and alive(addr) then
+      seen[addr] = true
+      out[#out + 1] = { plain = true, ssh = host, name = "ssh://" .. host, sock = addr, server = true }
+    elseif pid and not seen[pid] and not managed_pids[pid] and alive(addr) then
       seen[pid] = true
       local current = vim.tbl_contains(own, addr)
       out[#out + 1] = {
@@ -182,6 +188,17 @@ function M.list()
   return vim.list_extend(out, plain_servers(pids))
 end
 
+--- ssh://host for each Host in ~/.ssh/config, like :connect offers (Nvim
+--- 0.13+, see :help remote-ssh). Not servers: kept out of list().
+---@return sessman.Entry[]
+function M.hosts()
+  local ok, ssh = pcall(require, "vim.net._ssh")
+  local hosts = ok and type(ssh.get_hosts) == "function" and ssh.get_hosts() or {}
+  return vim.tbl_map(function(h)
+    return { plain = true, host = true, name = "ssh://" .. h, sock = "ssh://" .. h }
+  end, hosts)
+end
+
 --- The project you are in.
 ---@return string
 function M.here()
@@ -200,6 +217,9 @@ end
 --- ~/full/path:name, as the list and the picker show it.
 ---@return string
 function M.display(s)
+  if s.ssh or s.host then
+    return s.name
+  end
   local project = M.project_of(s)
   return (project and fn.fnamemodify(project, ":~") or "global") .. ":" .. (s.plain and "(no session)" or s.name)
 end
@@ -332,6 +352,9 @@ function M.complete(arglead, cmdline)
     table.insert(items, 1, "++shada")
   elseif words[1] == "connect" then
     table.insert(items, 1, "-")
+    for _, h in ipairs(M.hosts()) do
+      items[#items + 1] = h.name
+    end
   end
   return filter(items, arglead)
 end
@@ -463,7 +486,10 @@ end
 --- Replaced in tests.
 function M.connect_ui(addr, stop_old)
   remove_own_buffers()
-  vim.cmd.connect({ args = { addr }, bang = stop_old })
+  local ok, e = pcall(vim.cmd.connect, { args = { addr }, bang = stop_old, magic = { file = false } })
+  if not ok then
+    err(tostring(e):gsub("^Vim:", ""))
+  end
 end
 
 ---@return boolean ok
@@ -512,7 +538,7 @@ function M.open(s, opts)
   elseif not s.plain and not valid(s.name) then
     return err("invalid session name: " .. s.name)
   end
-  if s.server or spawn(s) then
+  if s.server or s.host or spawn(s) then
     M.connect_ui(s.sock, disposable(ignore))
   end
 end
@@ -527,7 +553,8 @@ local function pick(kind)
     end
     return not s.server
   end, M.list())
-  if #items == 0 then
+  local hosts = servers and M.hosts() or {}
+  if #items + #hosts == 0 then
     return err(servers and "no other server" or "no session without a server")
   end
 
@@ -545,16 +572,20 @@ local function pick(kind)
     end
     return false
   end)
+  vim.list_extend(items, hosts)
 
   -- The name first, aligned, then the project
   local function name(s)
-    return s.plain and "(no session)" or s.name
+    return (s.ssh or s.host) and s.name or s.plain and "(no session)" or s.name
   end
   local width = 0
   for _, s in ipairs(items) do
     width = math.max(width, fn.strdisplaywidth(name(s)))
   end
   local function format(s)
+    if s.ssh or s.host then
+      return name(s)
+    end
     local project = M.project_of(s)
     return name(s)
       .. (" "):rep(width - fn.strdisplaywidth(name(s)) + 3)
@@ -588,6 +619,8 @@ end
 function M.connect(target)
   if not target then
     return pick("servers")
+  elseif target:match("^ssh://") then
+    return M.connect_ui(target, disposable())
   end
   local sessions = M.list()
   local s, msg

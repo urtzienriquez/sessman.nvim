@@ -7,7 +7,7 @@ sessman lets you move between Neovim [servers](https://neovim.io/doc/user/remote
 One command, like fugitive's `:Git` (`:S` for short, like `:G`):
 
 - `:Session` — list servers and sessions (fugitive-style buffer, `g?` for maps)
-- `:Session connect coding` — `:connect` to the server that has session `coding`; `:Session connect -` goes back; `:Session connect` picks a server
+- `:Session connect coding` — `:connect` to the server that has session `coding`; `:Session connect -` goes back; `:Session connect` picks a server; `:Session connect ssh://host` goes to a host in `~/.ssh/config` ([remote-ssh](https://neovim.io/doc/user/remote.html#remote-ssh), Nvim 0.13+)
 - `:Session load review` — start a server that loads session `review`; `:Session load` picks a session
 - `:Session new ~/papers/thesis:writing` — a server with a new session `writing` in the project `~/papers/thesis` (`project:name`, like fugitive's `HEAD:file`)
 - `:Session save` — write this server's session file; `:Session save notes` gives a plain nvim a session
