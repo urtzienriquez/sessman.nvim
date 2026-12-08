@@ -544,7 +544,8 @@ function M.open(s, opts)
     return err("invalid session name: " .. s.name)
   end
   if s.server or s.host or spawn(s) then
-    M.connect_ui(s.sock, disposable(ignore))
+    -- Never :connect! to ssh:// (E477): the local server owns the tunnel
+    M.connect_ui(s.sock, not s.host and disposable(ignore))
   end
 end
 
@@ -625,7 +626,8 @@ function M.connect(target)
   if not target then
     return pick("servers")
   elseif target:match("^ssh://") then
-    return M.connect_ui(target, disposable())
+    -- Never :connect! to ssh:// (E477): the local server owns the tunnel
+    return M.connect_ui(target, false)
   end
   local sessions = M.list()
   local s, msg

@@ -174,6 +174,7 @@ describe("sessman://sessions", function()
     vim.fn.search("ssh://myhost")
     env.feed("<CR>")
     assert.equals("ssh://myhost", connects[1].addr)
+    assert.is_false(connects[1].stop)
   end)
 
   it("lists a detached remote-ssh session under Servers", function()
