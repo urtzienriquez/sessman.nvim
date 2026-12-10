@@ -113,7 +113,7 @@ describe("servers", function()
     end)
   end)
 
-  describe("pickers: connect() servers, load() sessions", function()
+  describe("the picker: :Session open", function()
     local select = vim.ui.select
     after_each(function()
       vim.ui.select = select
@@ -129,17 +129,18 @@ describe("servers", function()
       return seen
     end
 
-    it("connect() offers the other servers, as :S connect does", function()
+    it("offers every other session in one list: the open ones first", function()
       env.write_session(env.project, "coding")
       sessman.new("fresh")
       vim.cmd("runtime plugin/sessman.lua")
       local seen = capture()
-      vim.cmd("S connect")
-      assert.same({ "fresh   " .. vim.fn.fnamemodify(env.project, ":~") }, seen.labels)
-      assert.equals("Server ", seen.prompt)
+      vim.cmd("S open")
+      local p = vim.fn.fnamemodify(env.project, ":~")
+      assert.same({ "fresh    " .. p .. "   open", "coding   " .. p }, seen.labels)
+      assert.equals("Session ", seen.prompt)
     end)
 
-    it("connect() offers other plain servers too, as (no session)", function()
+    it("offers other unnamed nvims too, last", function()
       local job = vim.fn.jobstart({
         vim.v.progpath,
         "--clean",
@@ -150,10 +151,12 @@ describe("servers", function()
       vim.wait(2000, function()
         return #vim.fn.globpath(vim.fn.stdpath("run"), "nvim.*", false, true) > 0
       end)
+      env.write_session(env.project, "coding")
       local seen = capture()
-      sessman.connect()
+      sessman.go()
       vim.fn.jobstop(job)
-      assert.same({ "(no session)   " .. vim.fn.fnamemodify(env.project .. "/sub", ":~") }, seen.labels)
+      local p = vim.fn.fnamemodify(env.project, ":~")
+      assert.same({ "coding      " .. p, "(unnamed)   " .. vim.fn.fnamemodify(env.project .. "/sub", ":~") }, seen.labels)
     end)
 
     it("lists a plain server that never answers, without waiting for it", function()
@@ -178,20 +181,14 @@ describe("servers", function()
       end, others))
     end)
 
-    it("load() offers the sessions without a server, as :S load does", function()
-      env.write_session(env.project, "coding")
+    it("connect and load are open: the same picker", function()
       env.write_session(false, "notes")
-      sessman.new("fresh")
       vim.cmd("runtime plugin/sessman.lua")
-      local seen = capture()
-      vim.cmd("S load")
-      local labels = seen.labels
-      table.sort(labels)
-      local expected = { "notes    global", "coding   " .. vim.fn.fnamemodify(env.project, ":~") }
-      table.sort(expected)
-      assert.same(expected, labels)
-      assert.equals("Session ", seen.prompt)
-      assert.is_nil(sessman.pick)
+      for _, cmd in ipairs({ "S connect", "S load" }) do
+        local seen = capture()
+        vim.cmd(cmd)
+        assert.same({ "notes   global" }, seen.labels)
+      end
     end)
 
     --- Pretend a server was left `offset` seconds later than it was.
@@ -202,14 +199,14 @@ describe("servers", function()
       vim.fn.writefile({ vim.json.encode(st) }, path)
     end
 
-    it("orders servers most recent first; the first is connect -'s", function()
+    it("orders open sessions most recently left first; the first is :Session -'s", function()
       sessman.new("one")
       sessman.new("two")
       left("one", 100) -- left after two
       local p = vim.fn.fnamemodify(env.project, ":~")
       local seen = capture()
-      sessman.connect()
-      assert.same({ "one   " .. p, "two   " .. p }, seen.labels)
+      sessman.go()
+      assert.same({ "one   " .. p .. "   open", "two   " .. p .. "   open" }, seen.labels)
       assert.equals("one", sessman.previous().name)
     end)
 
@@ -218,18 +215,16 @@ describe("servers", function()
       env.write_session(env.project, "recent")
       vim.uv.fs_utime(old.file, os.time() - 3600, os.time() - 3600)
       local seen = capture()
-      sessman.load()
+      sessman.go()
       local p = vim.fn.fnamemodify(env.project, ":~")
       assert.same({ "recent   " .. p, "old      " .. p }, seen.labels)
     end)
 
     it("says so when there is nothing to offer", function()
       local seen = capture()
-      sessman.connect()
+      sessman.go()
       assert.is_nil(seen.labels)
-      assert.matches("no other server", env.echoed[#env.echoed])
-      sessman.load()
-      assert.matches("no session without a server", env.echoed[#env.echoed])
+      assert.matches("no other session", env.echoed[#env.echoed])
     end)
 
     --- A picker that, like fzf-lua, runs in a terminal still alive when it
@@ -248,7 +243,7 @@ describe("servers", function()
     it("doesn't let the picker's terminal keep the plain nvim alive", function()
       env.write_session(env.project, "coding")
       terminal_picker("coding")
-      sessman.load()
+      sessman.go()
       assert.is_true(vim.wait(5000, function()
         return #connects > 0
       end, 10))
@@ -259,7 +254,7 @@ describe("servers", function()
       env.write_session(env.project, "coding")
       vim.cmd("terminal sleep 30")
       terminal_picker("coding")
-      sessman.load()
+      sessman.go()
       assert.is_true(vim.wait(5000, function()
         return #connects > 0
       end, 10))
@@ -294,9 +289,9 @@ describe("servers", function()
   end)
 
   it(":Session - without running sessions is an error", function()
-    sessman.connect("-")
+    sessman.go("-")
     assert.equals(0, #connects)
-    assert.matches("no previous server", env.echoed[#env.echoed])
+    assert.matches("no previous session", env.echoed[#env.echoed])
   end)
 
   it("stops another server after confirming, keeping its session file", function()

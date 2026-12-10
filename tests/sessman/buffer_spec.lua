@@ -1,7 +1,7 @@
 local env = require("tests.helpers.env")
 
 describe("sessman://sessions", function()
-  local sessman, connects
+  local sessman, connects, P
   -- :connect ssh:// is Nvim 0.13+
   local it_ssh = vim.fn.has("nvim-0.13") == 1 and it or pending
 
@@ -13,56 +13,48 @@ describe("sessman://sessions", function()
     connects = env.stub_connect()
     env.write_session(env.project, "coding")
     env.write_session(false, "notes")
+    P = vim.fn.fnamemodify(env.project, ":~") -- the project's group title
   end)
 
-  after_each(env.teardown)
+  after_each(function()
+    vim.g.sessman_autosave = nil
+    env.teardown()
+  end)
 
   local function lines()
     return vim.api.nvim_buf_get_lines(0, 0, -1, false)
   end
 
-  --- Lines of a section, without its title, or nil if it isn't shown.
-  local function section(title)
-    local l, out = lines(), nil
-    for _, line in ipairs(l) do
+  --- The entries of group `title` as "name  details" (columns squeezed), or
+  --- nil if it isn't shown.
+  local function group(title)
+    local out
+    for _, line in ipairs(lines()) do
       if out then
         if line == "" then
           break
         end
-        out[#out + 1] = line
-      elseif line:match("^" .. vim.pesc(title) .. " %(%d+%)$") then
+        out[#out + 1] = (line:gsub("^  ", ""):gsub("%s%s+", "  "))
+      elseif line == title then
         out = {}
       end
     end
     return out
   end
 
-  --- Put the cursor on the entry of `name` ("project:name") in section `title`.
+  --- Put the cursor on the entry `name` of group `title`.
   local function goto_entry(title, name)
     local inside = false
     for i, line in ipairs(lines()) do
-      if line:match("^" .. vim.pesc(title) .. " %(") then
+      if line == title then
         inside = true
       elseif inside and line == "" then
         break
-      elseif inside and line:find(":" .. vim.pesc(name) .. "%f[%s%z]") then
+      elseif inside and (line .. "  "):find("^  " .. vim.pesc(name) .. "  ") then
         return vim.api.nvim_win_set_cursor(0, { i, 0 })
       end
     end
     error(("no %s in %s"):format(name, title))
-  end
-
-  --- Expected section lines: { project, name, details? } rows, aligned.
-  local function rows(list)
-    local labels, width = {}, 0
-    for i, r in ipairs(list) do
-      labels[i] = (r[1] and vim.fn.fnamemodify(r[1], ":~") or "global") .. ":" .. r[2]
-      width = math.max(width, vim.fn.strdisplaywidth(labels[i]))
-    end
-    return vim.tbl_map(function(i)
-      local line = "  " .. labels[i] .. (" "):rep(width - vim.fn.strdisplaywidth(labels[i])) .. "  " .. (list[i][3] or "")
-      return (line:gsub("%s+$", ""))
-    end, vim.fn.range(1, #list))
   end
 
   it("opens at the top spanning the full width, like fugitive's :Git", function()
@@ -79,52 +71,67 @@ describe("sessman://sessions", function()
     vim.o.splitbelow = false
   end)
 
-  it("shows headers; this plain nvim is (no session) under Servers", function()
+  it("shows headers; this nvim without a session is under Unnamed", function()
     vim.cmd("Session")
     assert.equals("sessman", vim.bo.filetype)
     assert.equals("nofile", vim.bo.buftype)
     assert.is_false(vim.bo.modifiable)
     local l = lines()
-    assert.equals("Session: (no session)", l[1])
-    assert.equals("Project: " .. vim.fn.fnamemodify(env.project, ":~"), l[2])
+    assert.equals("Session: (unnamed)", l[1])
+    assert.equals("Project: " .. P, l[2])
     assert.equals("Help:    g?", l[3])
     assert.equals("", l[4])
-    assert.equals("Servers (1)", l[5])
-    assert.same(rows({ { env.project, "(no session)", "current" } }), section("Servers"))
+    assert.same({ P .. "  here" }, group("Unnamed"))
   end)
 
-  it("lists project:name, current project first, global last", function()
+  it("re-reading it (:edit) adds no second set of autocmds", function()
+    vim.cmd("Session")
+    local buf = vim.api.nvim_get_current_buf()
+    local function count()
+      return #vim.api.nvim_get_autocmds({ group = "sessman_buffer_" .. buf })
+    end
+    local n = count()
+    vim.cmd("edit")
+    vim.cmd("edit")
+    assert.equals(n, count())
+  end)
+
+  it("groups sessions by project: the one you are in first, global last", function()
     vim.fn.mkdir(env.root .. "/aaa", "p")
     env.write_session(env.root .. "/aaa", "x")
     env.write_session(env.project, "review")
     vim.cmd("Session")
-    assert.same(
-      rows({
-        { env.project, "coding", "just now" },
-        { env.project, "review", "just now" },
-        { env.root .. "/aaa", "x", "just now" },
-        { false, "notes", "just now" },
-      }),
-      section("Sessions")
-    )
+    local titles = vim.tbl_filter(function(l)
+      return l ~= "" and not l:find("^ ") and not l:find("^%a+: ")
+    end, lines())
+    assert.same({ P, vim.fn.fnamemodify(env.root .. "/aaa", ":~"), "global", "Unnamed" }, titles)
+    assert.same({ "coding  just now", "review  just now" }, group(P))
+    assert.same({ "notes  just now" }, group("global"))
   end)
 
-  it("lists running sessions and plain nvims together", function()
-    sessman.load("coding")
+  it("says which sessions are open, and which were never saved", function()
+    sessman.go("coding")
     sessman.new("fresh")
     vim.cmd("Session")
-    assert.same(
-      rows({
-        { env.project, "(no session)", "current" },
-        { env.project, "coding", "just now" },
-        { env.project, "fresh", "not saved" },
-      }),
-      section("Servers")
-    )
-    assert.same(rows({ { false, "notes", "just now" } }), section("Sessions"))
+    assert.same({ "coding  open, just now", "fresh  open, not saved" }, group(P))
+    assert.same({ "notes  just now" }, group("global"))
   end)
 
-  it("lists other plain nvims under their directory", function()
+  it("with autosave, an open session shows no save time", function()
+    vim.g.sessman_autosave = true
+    sessman.save("mine")
+    vim.cmd("Session")
+    assert.equals("Session: mine  (autosave)", lines()[1])
+    assert.same({ "coding  just now", "mine  here" }, group(P))
+  end)
+
+  it("marks a session whose project folder is gone", function()
+    env.write_session(env.root .. "/gone", "old")
+    vim.cmd("Session")
+    assert.same({ "old  folder gone, just now" }, group(vim.fn.fnamemodify(env.root .. "/gone", ":~")))
+  end)
+
+  it("lists other unnamed nvims by their directory", function()
     local job = vim.fn.jobstart({
       vim.v.progpath,
       "--clean",
@@ -137,24 +144,18 @@ describe("sessman://sessions", function()
     end)
     vim.cmd("Session")
     vim.fn.jobstop(job)
-    assert.same(
-      rows({ { env.project, "(no session)", "current" }, { env.project .. "/sub", "(no session)" } }),
-      section("Servers")
-    )
+    assert.same({ P .. "  here", P .. "/sub" }, group("Unnamed"))
   end)
 
-  it("once saved, the current nvim is listed by its name", function()
+  it("once saved, this nvim is listed by its name", function()
     sessman.save("mine")
-    sessman.load("coding")
+    sessman.go("coding")
     local s = sessman.resolve("coding", sessman.list())
     env.remote(s.sock, "vim.fn.chdir('sub')")
     vim.cmd("Session")
     assert.equals("Session: mine", lines()[1])
-    assert.equals("Servers (2)", lines()[5])
-    assert.same(
-      rows({ { env.project, "coding", "just now, in sub/" }, { env.project, "mine", "current, just now" } }),
-      section("Servers")
-    )
+    assert.same({ "coding  open, just now, in sub/", "mine  here, just now" }, group(P))
+    assert.is_nil(group("Unnamed"))
   end)
 
   it("opens in a split with <mods> when the buffer isn't empty", function()
@@ -167,17 +168,17 @@ describe("sessman://sessions", function()
     assert.equals(2, #vim.api.nvim_list_wins(), "focuses the existing window")
   end)
 
-  it_ssh("lists ~/.ssh/config hosts under Hosts; <CR> connects", function()
+  it_ssh("lists ~/.ssh/config hosts under ssh; <CR> connects", function()
     env.hosts = { "myhost" }
     vim.cmd("Session")
-    assert.same({ "  ssh://myhost" }, section("Hosts"))
-    vim.fn.search("ssh://myhost")
+    assert.same({ "ssh://myhost" }, group("ssh"))
+    goto_entry("ssh", "ssh://myhost")
     env.feed("<CR>")
     assert.equals("ssh://myhost", connects[1].addr)
     assert.is_false(connects[1].stop)
   end)
 
-  it("lists a detached remote-ssh session under Servers", function()
+  it("lists a detached remote-ssh session under ssh", function()
     local job = vim.fn.jobstart({
       vim.v.progpath,
       "--clean",
@@ -190,27 +191,27 @@ describe("sessman://sessions", function()
     end)
     vim.cmd("Session")
     vim.fn.jobstop(job)
-    local servers = section("Servers")
-    assert.matches("^  ssh://myhost +ssh$", servers[#servers])
+    assert.same({ "ssh://myhost  detached" }, group("ssh"))
   end)
 
-  it("<CR> goes to the session under the cursor", function()
+  it("<CR> opens the session under the cursor", function()
     vim.cmd("Session")
-    goto_entry("Sessions", "coding")
+    goto_entry(P, "coding")
     env.feed("<CR>")
     assert.equals(sessman.session(env.project, "coding").sock, connects[1].addr)
-    goto_entry("Servers", "coding")
+    assert.same({ "coding  open, just now" }, group(P))
   end)
 
   it("X stops and D deletes", function()
-    sessman.load("coding")
+    sessman.go("coding")
     vim.cmd("Session")
     env.stub_confirm(1)
-    goto_entry("Servers", "coding")
+    goto_entry(P, "coding")
     env.feed("X")
-    goto_entry("Sessions", "coding")
+    assert.same({ "coding  just now" }, group(P))
     env.feed("D")
-    assert.same(rows({ { false, "notes", "just now" } }), section("Sessions"))
+    assert.is_nil(group(P))
+    assert.same({ "notes  just now" }, group("global"))
   end)
 
   it("visual X stops and visual D deletes the selected ones", function()
@@ -218,23 +219,22 @@ describe("sessman://sessions", function()
     sessman.new("other")
     vim.cmd("Session")
     local asked = env.stub_confirm(1)
-    goto_entry("Servers", "fresh")
+    goto_entry(P, "fresh")
     env.feed("VjX") -- fresh and other
     assert.equals("Stop 2 servers?", asked[1])
     assert.is_nil(sessman.resolve("fresh", sessman.list()).server)
     assert.is_nil(sessman.resolve("other", sessman.list()).server)
 
-    goto_entry("Sessions", "coding")
-    env.feed("VjD") -- coding and global:notes
-    assert.equals("Delete 2 sessions?", asked[2])
+    goto_entry(P, "coding")
+    env.feed("VjjD") -- coding, and fresh and other: never saved, nothing to delete
+    assert.equals("Delete session coding?", asked[2])
     assert.equals(0, vim.fn.filereadable(sessman.session(env.project, "coding").file))
-    assert.equals(0, vim.fn.filereadable(sessman.session(false, "notes").file))
   end)
 
-  it("s saves a running session", function()
+  it("s saves an open session", function()
     sessman.new("fresh")
     vim.cmd("Session")
-    goto_entry("Servers", "fresh")
+    goto_entry(P, "fresh")
     env.feed("s")
     local s = sessman.session(env.project, "fresh")
     assert.is_true(vim.wait(2000, function()
@@ -243,11 +243,11 @@ describe("sessman://sessions", function()
   end)
 
   it("s asks before overwriting a saved session", function()
-    sessman.load("coding") -- running, and saved as '" fake session'
+    sessman.go("coding") -- open, and saved as '" fake session'
     local s = sessman.session(env.project, "coding")
     vim.cmd("Session")
     local asked = env.stub_confirm(2) -- No
-    goto_entry("Servers", "coding")
+    goto_entry(P, "coding")
     env.feed("s")
     assert.matches("Overwrite the saved session coding", asked[1])
     vim.wait(300)
@@ -265,17 +265,17 @@ describe("sessman://sessions", function()
     vim.cmd("Session")
     vim.api.nvim_win_set_cursor(0, { 1, 0 })
     env.feed(")")
-    assert.matches("current", vim.api.nvim_get_current_line())
+    assert.matches("coding", vim.api.nvim_get_current_line())
     env.feed(")")
     assert.matches("fresh", vim.api.nvim_get_current_line())
     env.feed(")")
-    assert.matches("coding", vim.api.nvim_get_current_line())
+    assert.matches("notes", vim.api.nvim_get_current_line())
     env.feed("(")
     assert.matches("fresh", vim.api.nvim_get_current_line())
     env.feed("]]")
-    assert.equals("Sessions (2)", vim.api.nvim_get_current_line())
+    assert.equals("global", vim.api.nvim_get_current_line())
     env.feed("[[")
-    assert.equals("Servers (2)", vim.api.nvim_get_current_line())
+    assert.equals(P, vim.api.nvim_get_current_line())
     env.feed("gq")
     assert.equals(1, #vim.api.nvim_list_wins())
     assert.is_nil(env.find_buf("sessman://sessions"))
@@ -302,16 +302,16 @@ describe("sessman://sessions", function()
     vim.cmd.edit(env.project .. "/a.txt")
     vim.cmd("Session")
     assert.equals("sessman", vim.bo.filetype)
-    goto_entry("Sessions", "coding")
+    goto_entry(P, "coding")
   end)
 
-  it("co/cl/cn/cs<Space> start :Session connect/load/new/save", function()
+  it("co/cn/cs<Space> start :Session open/new/save", function()
     vim.cmd("Session")
-    assert.equals(":Session connect ", vim.fn.maparg("co<Space>", "n"))
-    assert.equals(":Session load ", vim.fn.maparg("cl<Space>", "n"))
+    assert.equals(":Session open ", vim.fn.maparg("co<Space>", "n"))
     assert.equals(":Session new ", vim.fn.maparg("cn<Space>", "n"))
     assert.equals(":Session save ", vim.fn.maparg("cs<Space>", "n"))
-    assert.equals("", vim.fn.maparg("c<Space>", "n"))
+    assert.equals("", vim.fn.maparg("cl<Space>", "n"))
+    assert.equals("", vim.fn.maparg("S", "n"))
   end)
 
   it("refreshes when the working directory changes", function()
@@ -325,41 +325,27 @@ describe("sessman://sessions", function()
     assert.equals("Project: " .. vim.fn.fnamemodify(env.root .. "/elsewhere", ":~"), first)
   end)
 
-  describe("s / S on this plain nvim", function()
-    --- The key fills in the command; the user types the name and <CR>.
-    local function press(key)
-      vim.cmd("Session")
-      goto_entry("Servers", "(no session)")
-      env.feed(key .. "mine<CR>") -- as typed, or in a macro
-      return sessman.session(env.project, "mine")
-    end
-
-    it("s starts :Session save", function()
-      local s = press("s")
-      assert.equals(1, vim.fn.filereadable(s.file))
-      assert.equals(0, vim.fn.filereadable(s.shada))
-      assert.equals("mine", vim.g.sessman_session.name)
-    end)
-
-    it("S starts :Session save ++shada", function()
-      local s = press("S")
-      assert.equals(1, vim.fn.filereadable(s.shada))
-      assert.equals(s.shada, vim.o.shadafile)
-    end)
+  it("s on this unnamed nvim starts :Session save", function()
+    vim.cmd("Session")
+    goto_entry("Unnamed", P)
+    env.feed("smine<CR>") -- as typed, or in a macro
+    local s = sessman.session(env.project, "mine")
+    assert.equals(1, vim.fn.filereadable(s.file))
+    assert.equals("mine", vim.g.sessman_session.name)
   end)
 
-  it("D on a plain nvim says it's not a session", function()
+  it("D on an unnamed nvim says it's not a session", function()
     vim.cmd("Session")
-    goto_entry("Servers", "(no session)")
+    goto_entry("Unnamed", P)
     env.feed("D")
     assert.matches("not a session", env.echoed[#env.echoed])
   end)
 
-  it("s explains why it can't save a session that has no server", function()
+  it("s explains why it can't save a session that isn't open", function()
     vim.cmd("Session")
-    goto_entry("Sessions", "coding")
+    goto_entry(P, "coding")
     env.feed("s")
-    assert.matches("coding has no server", env.echoed[#env.echoed])
+    assert.matches("coding isn't open", env.echoed[#env.echoed])
     assert.same({ '" fake session' }, vim.fn.readfile(sessman.session(env.project, "coding").file))
   end)
 
@@ -367,6 +353,6 @@ describe("sessman://sessions", function()
     vim.cmd("Session")
     env.write_session(env.project, "later")
     vim.cmd("edit")
-    goto_entry("Sessions", "later")
+    goto_entry(P, "later")
   end)
 end)

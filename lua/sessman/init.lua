@@ -21,6 +21,7 @@ local api, fn, fs, uv = vim.api, vim.fn, vim.fs, vim.uv
 ---@field active? integer When a UI last left it
 ---@field plain? boolean A server without a session
 ---@field pid? integer
+---@field missing? boolean Its project directory is gone (moved, renamed...)
 
 local function err(msg)
   api.nvim_echo({ { "sessman: " .. msg, "ErrorMsg" } }, true, {})
@@ -179,6 +180,7 @@ function M.list()
   local cur = M.current()
   for _, s in ipairs(out) do
     s.current = cur and s.project == cur.project and s.name == cur.name or nil
+    s.missing = s.project and not s.server and fn.isdirectory(s.project) == 0 or nil
   end
   if cur and not by_key[(cur.project or "") .. "\0" .. cur.name] then
     -- Not on disk yet, e.g. while being adopted
@@ -275,10 +277,11 @@ function M.resolve(target, sessions)
     return find(false, name) or M.session(false, name)
   elseif proj:find("/") or proj:find("^~") or proj == "." or proj == ".." then
     local path = abspath(proj)
-    if fn.isdirectory(path) == 0 then
-      return nil, "not a directory: " .. path
+    local found = find(path, name)
+    if not found and fn.isdirectory(path) == 0 then
+      return nil, "not a directory: " .. path -- (a saved session's gone folder: open says so)
     end
-    return find(path, name) or M.session(path, name)
+    return found or M.session(path, name)
   end
 
   -- A directory name: a project that has sessions, else a relative path
@@ -299,7 +302,9 @@ function M.resolve(target, sessions)
   return nil, "unknown project: " .. proj
 end
 
-local subcommands = { "connect", "load", "new", "save", "stop", "delete" }
+local subcommands = { "open", "new", "save", "stop", "delete" }
+-- Older names of open: still work, not offered
+local aliases = { connect = "open", load = "open" }
 
 local function filter(items, arglead)
   return arglead == "" and items or fn.matchfuzzy(items, arglead)
@@ -311,26 +316,17 @@ end
 function M.complete(arglead, cmdline)
   -- Arguments after :Session or :S (modifiers are lowercase)
   local args = (cmdline or ""):match("%f[%w]S%w*!?%s+(.*)$") or ""
-  local words = vim.tbl_filter(function(w)
-    return w ~= "++shada"
-  end, vim.split(args, "%s+", { trimempty = true }))
+  local words = vim.split(args, "%s+", { trimempty = true })
   local position = #words + (arglead == "" and 1 or 0)
-  if position <= 1 then
-    return filter(subcommands, arglead)
-  elseif position > 2 then
+  local sub = aliases[words[1]] or words[1]
+  if position > 2 or (position == 2 and not vim.tbl_contains(subcommands, sub)) then
     return {}
-  elseif words[1] == "new" then
+  elseif sub == "new" and position == 2 then
     return fn.getcompletion(arglead, "dir")
   end
 
-  -- Only what the subcommand can act on
+  -- Only what the subcommand can act on; first, :Session {name} opens
   local wanted = ({
-    connect = function(s)
-      return s.server
-    end,
-    load = function(s)
-      return s.saved and not s.server
-    end,
     stop = function(s)
       return s.server
     end,
@@ -340,8 +336,8 @@ function M.complete(arglead, cmdline)
     save = function(s)
       return s.saved
     end,
-  })[words[1]] or function()
-    return true
+  })[sub] or function(s)
+    return not s.current
   end
 
   local sessions = M.list()
@@ -353,31 +349,34 @@ function M.complete(arglead, cmdline)
     end
   end
   table.sort(items)
-  if words[1] == "save" and not args:find("++shada", 1, true) then
-    table.insert(items, 1, "++shada")
-  elseif words[1] == "connect" then
+  if position == 1 or sub == "open" then
     table.insert(items, 1, "-")
     for _, h in ipairs(M.hosts()) do
       items[#items + 1] = h.name
     end
+  end
+  if position == 1 then
+    items = vim.list_extend(vim.deepcopy(subcommands), items)
   end
   return filter(items, arglead)
 end
 
 --- :Session and :S
 function M.command(o)
-  local shada = false
-  local args = vim.tbl_filter(function(a)
-    shada = shada or a == "++shada"
-    return a ~= "++shada"
-  end, o.fargs)
+  local args = o.fargs
   local sub, target = args[1], args[2]
   if not sub then
     return require("sessman.buffer").open(o.mods)
+  end
+  sub = aliases[sub] or sub
+  if not vim.tbl_contains(subcommands, sub) then
+    -- :Session {name}: open it (a session named like a subcommand: :Session open {name})
+    if #args > 1 then
+      return err(("unknown subcommand '%s' (%s)"):format(args[1], table.concat(subcommands, ", ")))
+    end
+    return M.go(sub, { bang = o.bang })
   elseif #args > 2 then
     return err("too many arguments")
-  elseif shada and sub ~= "save" then
-    return err("++shada only goes with save")
   end
 
   local function need_target()
@@ -397,21 +396,19 @@ function M.command(o)
     return s
   end
 
-  if sub == "connect" then
-    return M.connect(target)
-  elseif sub == "load" then
-    return M.load(target)
+  if sub == "open" then
+    return M.go(target, { bang = o.bang })
   elseif sub == "new" then
     return need_target() and M.new(target)
   elseif sub == "save" then
-    return M.save(target, { bang = o.bang, shada = shada })
+    return M.save(target, { bang = o.bang })
   elseif sub == "stop" and o.range == 2 and not target then
     -- :%S stop: every other server, like :%detach spares this UI
     local others = vim.tbl_filter(function(x)
       return x.server and not x.current
     end, M.list())
     if #others == 0 then
-      return err("no other server")
+      return err("no other session is open")
     end
     return M.stop(others)
   elseif sub == "stop" then
@@ -428,7 +425,6 @@ function M.command(o)
     local s = need_target() and find(target)
     return s and M.delete(s)
   end
-  err(("unknown subcommand '%s' (%s)"):format(sub, table.concat(subcommands, ", ")))
 end
 
 --- The server with a session left most recently, other than this one.
@@ -497,6 +493,75 @@ function M.connect_ui(addr, stop_old)
   end
 end
 
+--- Whether servers can get their own systemd scope (g:sessman_scope, default
+--- true): then they don't belong to the terminal's cgroup, and survive it
+--- being killed, e.g. a terminal emulator run as a systemd service crashing.
+local scope_ok
+local function scope_available()
+  if vim.g.sessman_scope == false or fn.has("linux") == 0 then
+    return false
+  end
+  if scope_ok == nil then
+    scope_ok = fn.executable("systemd-run") == 1
+      and vim.system({ "systemd-run", "--user", "--scope", "--quiet", "--collect", "true" }):wait(2000).code == 0
+  end
+  return scope_ok
+end
+
+--- A unit name for session s's scope (unique: a stopped scope may linger).
+local function unit_name(s)
+  return ("sessman-%s-%d.scope"):format(fs.basename(s.sock), uv.hrtime() % 1e9)
+end
+
+--- Move this process and its children into a scope of their own, unless it
+--- is in one already (a server spawned by sessman). Asynchronous.
+local function adopt_scope(s)
+  local f = io.open("/proc/self/cgroup")
+  if not f then
+    return
+  end
+  local cgroup = f:read("*a") or ""
+  f:close()
+  if cgroup:find("/sessman-", 1, true) or fn.executable("busctl") == 0 or not scope_available() then
+    return
+  end
+  local pids = { fn.getpid() }
+  local function children(pid)
+    for _, c in ipairs(api.nvim_get_proc_children(pid)) do
+      pids[#pids + 1] = c
+      children(c)
+    end
+  end
+  children(fn.getpid())
+  local cmd = {
+    "busctl", "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+    "org.freedesktop.systemd1.Manager", "StartTransientUnit", "ssa(sv)a(sa(sv))",
+    unit_name(s), "fail", "2", "PIDs", "au", tostring(#pids),
+  }
+  for _, pid in ipairs(pids) do
+    cmd[#cmd + 1] = tostring(pid)
+  end
+  vim.list_extend(cmd, { "CollectMode", "s", "inactive-or-failed", "0" })
+  vim.system(cmd)
+end
+
+--- Source this server's session file (spawn()'s -c). Like :source it goes on
+--- after an error; the last error is kept in g:sessman_load_error, shown when
+--- a UI connects, and stops autosave from overwriting the file.
+function M.load_file()
+  local s = M.current()
+  if not s then
+    return
+  end
+  vim.v.errmsg = ""
+  -- :source doesn't set it, and SessionLoadPost needs it (plugin/sessman.lua)
+  vim.v.this_session = s.file
+  vim.cmd("silent! source " .. fn.fnameescape(s.file))
+  if vim.v.errmsg ~= "" then
+    vim.g.sessman_load_error = vim.v.errmsg
+  end
+end
+
 ---@return boolean ok
 local function spawn(s)
   fn.mkdir(rundir(), "p")
@@ -514,9 +579,12 @@ local function spawn(s)
     if uv.fs_stat(s.shada) then
       vim.list_extend(cmd, { "-i", s.shada })
     end
-    vim.list_extend(cmd, { "-c", "source " .. fn.fnameescape(s.file) })
+    vim.list_extend(cmd, { "-c", "lua require('sessman').load_file()" })
   end
   vim.list_extend(cmd, { "-c", "lua require('sessman').serve()" })
+  if scope_available() then
+    cmd = vim.list_extend({ "systemd-run", "--user", "--scope", "--quiet", "--collect", "--unit=" .. unit_name(s), "--" }, cmd)
+  end
 
   local cwd = fn.getcwd()
   if s.project and not (cwd == s.project or vim.startswith(cwd, s.project .. "/")) then
@@ -542,6 +610,8 @@ function M.open(s, opts)
     return
   elseif not s.plain and not valid(s.name) then
     return err("invalid session name: " .. s.name)
+  elseif s.missing then
+    return err(("the folder of %s is gone: %s (moved or renamed?)"):format(s.name, fn.fnamemodify(s.project, ":~")))
   end
   if s.server or s.host or spawn(s) then
     -- Never :connect! to ssh:// (E477): the local server owns the tunnel
@@ -549,25 +619,48 @@ function M.open(s, opts)
   end
 end
 
---- vim.ui.select the other servers (kind "servers") or the sessions without
---- one ("sessions"), most recent first, and connect / load.
-local function pick(kind)
-  local servers = kind == "servers"
-  local items = vim.tbl_filter(function(s)
-    if servers then
-      return s.server and not s.current
-    end
-    return not s.server
-  end, M.list())
-  local hosts = servers and M.hosts() or {}
-  if #items + #hosts == 0 then
-    return err(servers and "no other server" or "no session without a server")
+--- How the picker shows an entry: its name, aligned, then its project and
+--- whether it is open.
+local function picker_format(items)
+  local function name(s)
+    return (s.ssh or s.host) and s.name or s.plain and "(unnamed)" or s.name
   end
+  local nw, pw = 0, 0
+  local function project(s)
+    local p = M.project_of(s)
+    return p and fn.fnamemodify(p, ":~") or "global"
+  end
+  for _, s in ipairs(items) do
+    if not (s.ssh or s.host) then
+      nw = math.max(nw, fn.strdisplaywidth(name(s)))
+      pw = math.max(pw, fn.strdisplaywidth(project(s)))
+    end
+  end
+  return function(s)
+    if s.ssh or s.host then
+      return name(s)
+    end
+    local line = name(s) .. (" "):rep(nw - fn.strdisplaywidth(name(s)) + 3) .. project(s)
+    if s.server and not s.plain then -- (an unnamed nvim is always open)
+      line = line .. (" "):rep(pw - fn.strdisplaywidth(project(s)) + 3) .. "open"
+    end
+    return line
+  end
+end
 
-  -- Servers by when they were left (the first is `connect -`'s), then plain
-  -- ones; sessions by last save
+--- vim.ui.select a session to open: the open ones first (the most recently
+--- left first: where `:Session -` goes), then the saved ones by last save,
+--- then unnamed nvims and ssh hosts.
+local function pick()
+  local items = vim.tbl_filter(function(s)
+    return not s.current
+  end, M.list())
+  local hosts = M.hosts()
+  if #items + #hosts == 0 then
+    return err("no other session")
+  end
   local function key(s)
-    return { s.plain and 1 or 0, -(s.active or s.mtime or 0), M.display(s) }
+    return { s.plain and 2 or s.server and 0 or 1, -(s.active or s.mtime or 0), M.display(s) }
   end
   table.sort(items, function(a, b)
     local ka, kb = key(a), key(b)
@@ -580,24 +673,6 @@ local function pick(kind)
   end)
   vim.list_extend(items, hosts)
 
-  -- The name first, aligned, then the project
-  local function name(s)
-    return (s.ssh or s.host) and s.name or s.plain and "(no session)" or s.name
-  end
-  local width = 0
-  for _, s in ipairs(items) do
-    width = math.max(width, fn.strdisplaywidth(name(s)))
-  end
-  local function format(s)
-    if s.ssh or s.host then
-      return name(s)
-    end
-    local project = M.project_of(s)
-    return name(s)
-      .. (" "):rep(width - fn.strdisplaywidth(name(s)) + 3)
-      .. (project and fn.fnamemodify(project, ":~") or "global")
-  end
-
   -- A picker's own terminal (fzf-lua) is still running when it calls back:
   -- it mustn't keep this nvim alive
   local before = {}
@@ -605,7 +680,7 @@ local function pick(kind)
     before[buf] = vim.bo[buf].buftype == "terminal" or nil
   end
 
-  vim.ui.select(items, { prompt = servers and "Server " or "Session ", format_item = format }, function(s)
+  vim.ui.select(items, { prompt = "Session ", format_item = picker_format(items) }, function(s)
     if not s then
       return
     end
@@ -619,12 +694,14 @@ local function pick(kind)
   end)
 end
 
---- :connect to the server that has session `target` ("-": the server left
---- most recently); without a target, pick one.
+--- Go to session `target`: to it if it's open, else load it from its file,
+--- else (after asking, unless `bang`) create it. "-": the session left most
+--- recently. Without a target, pick one.
 ---@param target? string
-function M.connect(target)
+---@param opts? { bang?: boolean }
+function M.go(target, opts)
   if not target then
-    return pick("servers")
+    return pick()
   elseif target:match("^ssh://") then
     -- Never :connect! to ssh:// (E477): the local server owns the tunnel
     return M.connect_ui(target, false)
@@ -632,49 +709,35 @@ function M.connect(target)
   local sessions = M.list()
   local s, msg
   if target == "-" then
-    s, msg = M.previous(sessions), "no previous server"
+    s, msg = M.previous(sessions), "no previous session"
   else
     s, msg = M.resolve(target, sessions)
   end
   if not s then
     return err(msg)
-  elseif s.saved and not s.server then
-    return err(("%s has no server; to start one: :Session load %s"):format(target, target))
-  elseif not s.server then
-    return err(("no session %s; to create it: :Session new %s"):format(target, target))
+  elseif s.current then
+    return api.nvim_echo({ { "Already in session " .. s.name } }, false, {})
+  elseif not (s.server or s.saved) then
+    local where = s.project and fn.fnamemodify(s.project, ":~") or "global"
+    if not (opts and opts.bang) and not yes(("Create session %s in %s?"):format(s.name, where)) then
+      return
+    end
   end
   M.open(s)
 end
 
---- Start a server from session `target`'s file and connect to it; without a
---- target, pick one.
----@param target? string
-function M.load(target)
-  if not target then
-    return pick("sessions")
-  end
-  local s, msg = M.resolve(target, M.list())
-  if not s then
-    return err(msg)
-  elseif s.server then
-    return err(("%s has a server; to go there: :Session connect %s"):format(target, target))
-  elseif not s.saved then
-    return err(("no session %s; to create it: :Session new %s"):format(target, target))
-  end
-  M.open(s)
-end
+-- The older commands
+M.connect, M.load = M.go, M.go
 
---- Start a server with a new session and connect to it.
+--- Create session `target` and go there (to it, if it exists already).
 function M.new(target)
-  local s, msg = M.resolve(target, M.list())
-  if not s then
-    return err(msg)
-  elseif s.server or s.saved then
-    local verb = s.server and "connect" or "load"
-    return err(("%s exists; to go there: :Session %s %s"):format(target, verb, target))
-  end
-  M.open(s)
+  return M.go(target, { bang = true })
 end
+
+local saving = false
+-- Quitting: saved once, at VimLeavePre, while its terminals still run (a UI
+-- that leaves later would save them stopped)
+local leaving = false
 
 --- Make this server serve its session: listen on the session's socket and
 --- keep its status file.
@@ -706,6 +769,21 @@ function M.serve()
     end
   end
   detachable()
+  -- ...and with its terminal's cgroup, if that is killed (a crashed terminal
+  -- emulator run as a systemd service takes everything it started along)
+  adopt_scope(s)
+
+  local function report()
+    local e = vim.g.sessman_load_error
+    if e and #api.nvim_list_uis() > 0 then
+      vim.schedule(function()
+        api.nvim_echo({
+          { ("sessman: loading %s failed: %s\n"):format(s.name, e), "ErrorMsg" },
+          { "Autosave is off for this session until you :Session save it." },
+        }, true, {})
+      end)
+    end
+  end
 
   local group = api.nvim_create_augroup("sessman_session", { clear = true })
   api.nvim_create_autocmd({ "UIEnter", "UILeave" }, {
@@ -715,6 +793,9 @@ function M.serve()
       write()
       if ev.event == "UIEnter" then
         detachable()
+        report()
+      else
+        M.autosave()
       end
     end,
   })
@@ -723,6 +804,23 @@ function M.serve()
     group = group,
     callback = function()
       os.remove(status)
+      pcall(M.autosave)
+      leaving = true
+    end,
+  })
+
+  -- Autosave (g:sessman_autosave): soon after the layout or buffer list
+  -- changes, and when a UI leaves or the server quits
+  local timer
+  api.nvim_create_autocmd({ "BufAdd", "BufDelete", "WinNew", "WinClosed", "TabNew", "TabClosed", "TermOpen", "VimResized", "DirChanged", "BufWritePost" }, {
+    group = group,
+    callback = function()
+      if not vim.g.sessman_autosave or saving then
+        return
+      end
+      timer = timer or uv.new_timer()
+      timer:stop()
+      timer:start(2000, 0, vim.schedule_wrap(M.autosave))
     end,
   })
 end
@@ -751,9 +849,35 @@ end
 
 --- :mksession without the excluded buffers: no :badd, and their windows show
 --- "sessman://excluded", which closes itself on restore (buffer.lua).
-local function mksession(file)
+--- Terminals are recorded beside the file instead (terminal.lua). With
+--- `keep_own`, sessman's buffers are treated as excluded rather than removed.
+---@param file string
+---@param keep_own? boolean
+local function quietly(f, ...)
+  local ei = vim.o.eventignore
+  vim.o.eventignore = "all"
+  local ok, e = pcall(f, ...)
+  vim.o.eventignore = ei
+  if not ok then
+    error(e, 0)
+  end
+  return e
+end
+
+local function mksession(file, keep_own)
   local skip = excluded()
+  if keep_own then
+    for _, buf in ipairs(api.nvim_list_bufs()) do
+      local name = api.nvim_buf_get_name(buf)
+      if name == "sessman://sessions" or name == "sessman://excluded" then
+        skip[buf] = true
+      end
+    end
+  end
   local placeholder, swapped, restore = nil, {}, {}
+  -- Windows show other buffers only while the file is written: no autocmds
+  local ei = vim.o.eventignore
+  vim.o.eventignore = "all"
   if next(skip) then
     placeholder = api.nvim_create_buf(false, false)
     api.nvim_buf_set_name(placeholder, "sessman://excluded")
@@ -770,7 +894,18 @@ local function mksession(file)
     end
   end
 
-  local ok, e = pcall(vim.cmd, "mksession! " .. fn.fnameescape(file))
+  local terminal = require("sessman.terminal")
+  local pok, terms = pcall(terminal.prepare, skip)
+  vim.o.eventignore = ei
+  local ok, e = pok, terms
+  if pok then
+    ok, e = pcall(vim.cmd, "mksession! " .. fn.fnameescape(file))
+    quietly(terminal.unprepare, terms)
+    if ok then
+      terminal.write(file, terms)
+    end
+  end
+  vim.o.eventignore = "all"
 
   for win, buf in pairs(swapped) do
     if api.nvim_win_is_valid(win) then
@@ -785,23 +920,43 @@ local function mksession(file)
   if placeholder then
     pcall(api.nvim_buf_delete, placeholder, { force = true })
   end
+  vim.o.eventignore = ei
   if not ok then
     error(e, 0)
   end
 end
 
 --- Save the current session; in a plain nvim, `name` makes it a session.
+--- `auto`: an autosave (silent, leaves sessman's buffers open).
 ---@param name? string
----@param opts? { bang?: boolean, shada?: boolean }
+---@param opts? { bang?: boolean, shada?: boolean, auto?: boolean }
 function M.save(name, opts)
   opts = opts or {}
   local s = M.current()
+  local saved_as -- the session this one was, when saved under another name
 
-  if s and name and name ~= s.name then
-    -- It may still be this session's name, written as project:name
-    local target = M.resolve(name, M.list())
-    if not (target and target.project == s.project and target.name == s.name) then
-      return err("this is session " .. s.name .. "; session names can't change")
+  if s and name and not opts.auto then
+    -- Another name (not just this one, written as project:name): save as,
+    -- like :saveas; the old session file stays
+    local target, msg = M.resolve(name, M.list())
+    if not target then
+      return err(msg)
+    elseif not (target.project == s.project and target.name == s.name) then
+      if not valid(target.name) then
+        return err("invalid session name: " .. target.name)
+      elseif target.server then
+        return err(target.name .. " is open in another nvim")
+      elseif target.saved and not opts.bang then
+        return err(target.name .. " exists (add ! to override)")
+      end
+      -- Its own ShaDa goes along
+      opts.shada = opts.shada or (vim.o.shadafile ~= "" and abspath(vim.o.shadafile) == s.shada)
+      pcall(fn.serverstop, s.sock)
+      os.remove(s.sock .. ".json")
+      saved_as = s
+      s = target
+      vim.g.sessman_session = { project = s.project, name = s.name }
+      M.serve()
     end
   elseif not s then
     if not name then
@@ -813,7 +968,7 @@ function M.save(name, opts)
     elseif not valid(target.name) then
       return err("invalid session name: " .. target.name)
     elseif target.server then
-      return err(target.name .. " has a server; stop it first")
+      return err(target.name .. " is open in another nvim")
     elseif target.saved and not opts.bang then
       return err(target.name .. " exists (add ! to override)")
     end
@@ -822,19 +977,56 @@ function M.save(name, opts)
     M.serve()
   end
 
-  remove_own_buffers()
+  if not opts.auto then
+    remove_own_buffers()
+  end
   fn.mkdir(fs.dirname(s.file), "p")
-  mksession(s.file)
+  saving = true -- its placeholder buffers mustn't schedule another autosave
+  local ok, e = pcall(mksession, s.file, opts.auto)
+  saving = false
+  if not ok then
+    error(e, 0)
+  end
+  -- Saved by hand: what a failed load left out is now this session
+  vim.g.sessman_load_error = nil
 
   -- Asked for, or already the session's: keep its ShaDa up to date
   local shada = opts.shada
+    or vim.g.sessman_shada
     or (vim.o.shadafile ~= "" and abspath(vim.o.shadafile) == s.shada)
     or uv.fs_stat(s.shada) ~= nil
   if shada then
     vim.cmd("wshada! " .. fn.fnameescape(s.shada))
     vim.o.shadafile = s.shada
   end
-  api.nvim_echo({ { "Saved session " .. s.name .. (shada and " with its ShaDa" or "") } }, false, {})
+  if not opts.auto then
+    local msg = "Saved session " .. s.name .. (shada and " with its ShaDa" or "")
+    if saved_as and uv.fs_stat(saved_as.file) then
+      msg = msg .. " (" .. saved_as.name .. " is still saved as it was)"
+    end
+    api.nvim_echo({ { msg } }, false, {})
+  end
+end
+
+--- Save this session if it autosaves (g:sessman_autosave): it has a file, and
+--- loading it didn't fail (that would overwrite what failed to load).
+function M.autosave()
+  local s = M.current()
+  if
+    leaving
+    or not vim.g.sessman_autosave
+    or not s
+    or vim.g.SessionLoad
+    or vim.g.sessman_load_error
+    or not uv.fs_stat(s.file)
+    or fn.mode():match("^[cr]")
+  then
+    return
+  end
+  local ok, e = pcall(M.save, nil, { auto = true })
+  if not ok then
+    err("autosave failed: " .. tostring(e))
+  end
 end
 
 --- Run Lua in another server: scheduled there, or with `wait`, evaluated and
@@ -944,6 +1136,7 @@ function M.delete(s)
     end
     os.remove(x.file)
     os.remove(x.shada)
+    require("sessman.terminal").remove(x.file)
     fn.delete(fs.dirname(x.file), "d") -- only if empty
   end
   M.stop(all, true)

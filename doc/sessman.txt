@@ -1,4 +1,4 @@
-*sessman.txt*  Sessions and the servers that have them
+*sessman.txt*  Named workspaces that keep running
 
 Author:  Urtzi Enriquez-Urzelai
 License: GPL-3.0
@@ -6,160 +6,185 @@ License: GPL-3.0
 ==============================================================================
 INTRODUCTION                                                         *sessman*
 
-sessman combines two concepts that Nvim already provides:
+A session is a named workspace for a project: its windows, tab pages,
+buffers, terminals and working directory.
 
-  session   A |session-file| written by |:mksession|. It records the window
-            layout, tab pages, buffers and working directory, and can be
-            sourced later to restore them. Since it is a file, it persists
-            across reboots. A session can also have its own |shada| file.
+- While a session is open, it keeps running in the background. Switching to
+  it is instant, and everything is as you left it: undo history, running
+  terminals, unsaved changes. Closing the terminal (or a crash of it) loses
+  nothing.
+- A session is saved to a file (|:mksession|), so it comes back after a
+  reboot. Saving can be automatic (|g:sessman_autosave|).
 
-  server    A running Nvim instance (|client-server|). The terminal only
-            hosts a UI attached to the server; the server keeps running when
-            the UI detaches (and, if it has a session, when the terminal is
-            closed), together with its buffers, undo history, |:terminal|s
-            and jobs. A UI can be moved to another server with |:connect|.
+That's all there is to it. One command does everything: >
 
-A server can have a session: the one it was loaded from, and that it writes
-when saved (see |v:this_session|). sessman gives each session a name of the
-form `project:name` (see |sessman-targets|) and keeps track of which server,
-if any, has it. This makes two things possible:
+    :Session save thesis    " give what you have here a name
+    :Session thesis         " go to session thesis: wherever it is, open or
+                            " saved (or create it, after asking)
+    :Session -              " back to the session you came from
+    :Session                " the list of sessions |sessman-buffer|
+<
+`:S` is short for `:Session`, like fugitive's `:G`.
 
-- Moving between servers. |:Session-connect| moves the UI to the server that
-  has a given session. The server that is left keeps running, so returning
-  to it is immediate and nothing needs to be restored.
+A session belongs to a project, usually the root of a repository
+(|g:sessman_root_markers|), or to none ("global"). The project decides where
+its file goes and how it is named (|sessman-targets|); the session's working
+directory is its own, so a session of a repository can work in one of its
+folders.
 
-- Restoring from session files. When no server has a session, for instance
-  after a reboot, |:Session-load| starts a new server from its session file
-  and connects the UI to it.
+An nvim you start as usual has no session: it is "unnamed" until you
+|:Session-save| it with a name. Unnamed nvims are listed too, so you can go
+back to one.
 
-Session files are written only by |:Session-save|; sessman never saves
-automatically. |:Session-stop| stops a server and keeps its session file,
-and |:Session-delete| removes the session file. An Nvim started without a
-session is a plain server; |:Session-save| with a name gives it one.
+|:checkhealth| sessman says what sessman does on your system and whether it
+can, e.g. whether open sessions survive a crash of your terminal.
 
-The resulting workflow is similar to tmux combined with tmux-resurrect, but
-it relies only on Nvim's own servers and session files.
-
-Each session belongs to a project, which is a directory, usually the root of
-a repository (|g:sessman_root_markers|), or to no project ("global"
-sessions). The project determines where the session file is stored and how
-the session is named. The working directory is independent of it and is saved
-as part of the session, so a session named "manuscript" can belong to a
-repository while its working directory is the repository's manuscript/
-folder.
-
-The command is called `:Session` because its argument is always a session
-name: a server is addressed through the session it has.
-
-Requires Nvim 0.12+ (|:connect|) on a Unix-like system. Nothing but the
-`:Session` and `:S` commands and an autocommand is defined at startup.
+How it works
+  An open session is an Nvim server (|client-server|) with no terminal of
+  its own: your terminal shows it through |:connect|, and going to another
+  session connects to that one instead. A session that isn't open is only
+  its file; opening it starts a server that loads the file (like `nvim -S`).
+  The file is a plain |:mksession| file, so 'sessionoptions' decides what it
+  holds, and `nvim -S` loads it without sessman.
 
 Closing the terminal
-  A server that has a session keeps running when its terminal is closed,
-  whether or not the session has been saved: servers started by
-  |:Session-load| and |:Session-new| are headless, and a plain nvim given a
-  session with |:Session-save| is marked detachable (|:detach!|, Nvim 0.13+).
-  A plain nvim without a session ends with its terminal, as usual. To keep
-  every Nvim alive, put `silent! detach!` in your config; the ones left
-  behind are listed as "(no session)".
+  An open session keeps running when its terminal is closed, saved or not:
+  sessions started by sessman have no terminal, and an nvim given a session
+  with |:Session-save| is made detachable (|:detach!|, Nvim 0.13+). An
+  unnamed nvim ends with its terminal, as usual.
+
+  On Linux with systemd, open sessions also run in a systemd scope of their
+  own (`sessman-*.scope`, see |g:sessman_scope|): some terminal emulators run
+  as a systemd service, and when one crashes systemd stops everything in its
+  cgroup. In their own scope sessions survive that.
+
+  What an open session holds in memory is lost if it is stopped some other
+  way (a reboot, a crash of Nvim): its file remains. Save often, or let
+  |g:sessman_autosave| do it.
+
+Terminals                                                  *sessman-terminals*
+  |:mksession| can't restore a terminal: it re-runs a |terminal| buffer's
+  original command in its original directory, and a terminal a plugin renamed
+  (a REPL) comes back as an empty buffer. So sessman records terminals itself,
+  beside the session file ({name}.terminals.json and {name}.terminals/):
+  - the program each one runs and the directory it is in now (from /proc on
+    Linux, so a shell comes back where you `cd`'d to; elsewhere, what the
+    buffer name says),
+  - what runs in a shell's foreground, e.g. htop or `tail -f log | grep x`
+    (Linux),
+  - its text, the last |g:sessman_scrollback| lines, unless a program ran in
+    the shell's foreground (the screen was that program's),
+  - its windows and whether it is listed.
+  When the session is loaded, each terminal shows its saved text, a
+  "restored" line, and then runs its program again in its windows. A shell's
+  foreground program is typed at its prompt: run if every program in it is
+  in |g:sessman_programs|, else left there for you to run (or not) with
+  <Enter>, so a session saved during `make deploy` doesn't deploy again.
+  Programs start afresh: their state (a shell's variables, a REPL's objects)
+  is not restored. Terminals matching |g:sessman_exclude| and floating
+  windows are left out.
+
+                                                          *b:sessman_restore*
+  A plugin can restart its own terminals: set `b:sessman_restore` in the
+  terminal buffer to Lua code. It runs instead of the saved program, with
+  `ctx` in scope:
+    ctx.buf          the buffer, shown in the terminal's windows
+    ctx.cwd          the directory its program was in
+    ctx.name         the buffer's name when it was saved
+    ctx.start({cmd}, [{opts}])
+                     run {cmd} (string or list) as a terminal in ctx.buf,
+                     after the saved text; {opts} as for |jobstart()|.
+                     Returns the job id.
+  If the code fails, or leaves ctx.buf without a terminal, the saved program
+  is run instead. replent.nvim sets it for its REPLs, so they come back
+  connected to replent.
+
+Load errors
+  An error while a session file is sourced doesn't stop the load (like
+  |:source|), and is shown when you go to the session. Autosave stays off
+  for it until you |:Session-save| by hand, so the file that failed
+  isn't overwritten with a half-loaded session.
 
 ==============================================================================
 COMMANDS                                                    *sessman-commands*
 
-One command, like fugitive's `:Git`: the first argument is always a
-subcommand. `:S` is the short form, like fugitive's `:G`; it isn't defined if
-`:S` already exists when sessman loads (vim-abolish's `:Subvert` is `:S` too).
-
                                                                 *:Session* *:S*
-:[mods] Session         Open the session buffer |sessman-buffer| in a split at
-                        the top, spanning the full width (at the bottom with
-                        'splitbelow'), like fugitive's `:Git`. [mods] such as
-                        |:vertical|, |:botright| or |:tab| change that. If
-                        it's already visible it is focused.
+:[mods] Session         Open the list of sessions |sessman-buffer| in a split
+                        at the top, spanning the full width (at the bottom
+                        with 'splitbelow'), like fugitive's `:Git`. [mods]
+                        such as |:vertical|, |:botright| or |:tab| change
+                        that. If it's visible already it is focused.
 
-                                                            *:Session-connect*
-:Session connect {target}
-                        |:connect| to the server that has session {target}
-                        |sessman-targets|. If none has it, it says so: use
-                        |:Session-load|.
-                        The server you leave keeps running if it has a
-                        session. A plain nvim you leave is stopped, unless
-                        that would lose something: unsaved changes, or a
-                        |:terminal| running a program (your 'shell' idle at
-                        its prompt doesn't count; its scrollback is lost).
-                        Then it keeps running, listed as "(no session)".
+                                                               *:Session-open*
+:Session[!] {name}
+:Session[!] open {name} Go to session {name} |sessman-targets|:
+                        - open: switch to it,
+                        - saved: open it from its file,
+                        - neither: create it, after asking (not with [!]).
+                        Use the second form for a session named like a
+                        subcommand (`:Session open save`).
 
-:Session connect -      Connect to the server you left most recently, like
-                        `git switch -` or `:cd -`.
+                        The session you leave keeps running. An unnamed nvim
+                        you leave is closed, unless that would lose
+                        something: unsaved changes, or a |:terminal| running
+                        a program (your 'shell' idle at its prompt doesn't
+                        count). Then it keeps running, under "Unnamed".
 
-:Session connect        Pick one of the other servers with |vim.ui.select()|,
-                        and so with any picker that replaces it (fzf-lua,
-                        telescope, snacks, mini.pick...), shown as the
-                        session name and then its project. Most recent first:
-                        the first is where `:Session connect -` goes; plain
-                        ones last, then the ssh hosts (see below).
+:Session -              Go back to the session you left most recently, like
+                        `:cd -`.
 
-:Session connect ssh://{host}
+:Session open           Pick a session with |vim.ui.select()| (and so with
+                        any picker that replaces it: fzf-lua, telescope,
+                        snacks, mini.pick...). The open ones come first, the
+                        most recently left first; then the saved ones, the
+                        most recently saved first; then unnamed nvims and ssh
+                        hosts.
+
+:Session open ssh://{host}
                         |:connect| to Nvim on {host} over SSH, see
-                        |remote-ssh|. Completes the hosts in `~/.ssh/config`,
-                        as |:connect| does (Nvim 0.13+).
+                        |remote-ssh|. Completes the hosts in `~/.ssh/config`
+                        (Nvim 0.13+).
 
-                                                               *:Session-load*
-:Session load {target}  Start a server that loads session {target} (like
-                        `nvim -S`) and connect to it. If a server already has
-                        it, it says so: use |:Session-connect|.
-
-:Session load           Pick one of the sessions without a server, most
-                        recently saved first.
+`:Session connect` and `:Session load`, the names of older versions, still
+work: they are `:Session open`.
 
                                                                 *:Session-new*
-:Session new {target}   Start a server with a new session {target} and
-                        connect to it, like tmux `new-session`. It starts in
-                        the project's directory (or in the current directory,
-                        if that is inside the project).
+:Session new {name}     Create session {name} and go to it (or just go to
+                        it, if it exists), like `:Session! {name}`. Completes
+                        directories, for `~/path/to/project:name`. A new
+                        session starts in its project's directory (or in the
+                        current directory, if that is inside the project).
 
                                                                *:Session-save*
-:Session save           Write this server's session to its session file
-                        (|:mksession|). Its ShaDa file is written too, if it
-                        has one. A session without a server comes back as it
-                        was at its last save.
+:Session save           Save this session to its file. Not needed with
+                        |g:sessman_autosave|, except to save what a failed
+                        load left out (|sessman-terminals|, "Load errors").
 
-:Session[!] save {target}
-                        Give this plain nvim the session {target} and save
-                        it. Fails if {target} already has a session file,
-                        unless [!] is given. A session's name can't be
-                        changed.
-
-                                                               *sessman-shada*
-:Session save ++shada [target]
-                        Same, and give the session its own |shada| file
-                        (registers, marks, command history), like `:write
-                        ++enc` takes an option. Needed only once: every later
-                        save keeps it up to date, and a server started from
-                        the session uses it. Without it, servers share your
-                        global ShaDa.
+:Session[!] save {name} In an unnamed nvim: give it session {name} and save
+                        it. In a session: save it as {name} and go on as
+                        {name}, like |:saveas|; the old session's file stays
+                        as it was (|:Session-delete| it to rename). Fails if
+                        {name} is saved already, unless [!] is given.
 
                                                                *:Session-stop*
-:Session stop [target]  Stop the server that has session {target}: it quits,
-                        the session file stays. Without [target], this
-                        server: you connect to the previous one, or Nvim
-                        quits. It asks first, and says so if the server has
-                        unsaved changes.
+:Session stop [name]    Close session [name]: its nvim quits, its file stays.
+                        Without [name], this session: you go back to the
+                        previous one, or Nvim quits. It asks first, and says
+                        so if there are unsaved changes.
 
-:%Session stop          Stop every other server, like |:detach| with "%"
-                        spares the current UI. One question for all of them.
+:%Session stop          Close every other open session, like |:detach| with
+                        "%" spares the current UI. One question for all.
 
                                                              *:Session-delete*
-:Session delete {target}
-                        Delete session {target}: remove its session file (and
-                        ShaDa file), stopping its server if it has one.
+:Session delete {name}  Delete session {name}: its file (and the files that
+                        go with it), closing it if it's open.
 
 ==============================================================================
 TARGETS                                                      *sessman-targets*
 
 A session is written `{project}:{name}`, like fugitive's `HEAD:file` or
-scp's `host:path`: the project comes before the colon, the session name after
-it. Session names can't contain ":", "/" or spaces.
+scp's `host:path`: the project before the colon, the session's name after
+it. Names can't contain ":", "/" or spaces.
 
     name                a session of the project you are in, else a global
                         one; new sessions go to the project you are in
@@ -167,93 +192,86 @@ it. Session names can't contain ":", "/" or spaces.
     project:name        a session of the project with that directory name
     ~/path/to/dir:name  a session of the project at that path (also "./dir")
 >
-    :S new ~/papers/thesis:writing
-    :S connect thesis:writing
-    :S load writing            " in thesis/, or global
+    :S ~/papers/thesis:writing
+    :S thesis:writing
+    :S writing                 " in thesis/, or global
 <
 The project you are in is the root of the working directory, found with
 |g:sessman_root_markers|, or the working directory itself. A path project is
 used as typed, not moved up to its root.
 
-Completion offers the subcommands, then the sessions each one can act on
-(servers' for connect and stop, the others' for load), fuzzily matched. For
-`:Session new` it completes directories: type the path, then `:name`.
+Completion offers the subcommands and the sessions to go to, then the
+sessions each subcommand can act on, fuzzily matched.
 
 ==============================================================================
 SESSION BUFFER                                                *sessman-buffer*
 
-`:Session` lists servers and sessions, like fugitive's summary buffer:
+`:Session` lists the sessions, by project, like fugitive's summary buffer:
 >
-    Session: manuscript
+    Session: manuscript  (autosave)
     Project: ~/Documents/thesis
     Help:    g?
 
-    Servers (4)
-      ~/Documents/thesis:coding                    not saved
-      ~/Documents/thesis:manuscript                current, 2h ago
-      ~/Documents/GitHub/sessman.nvim:(no session)
-      ~/Documents/GitHub/sessman.nvim:coding       1h ago, in lua/
+    ~/Documents/thesis
+      coding        open, not saved
+      manuscript    here
+      review        3d ago
 
-    Sessions (2)
-      ~/Documents/thesis:review  3d ago
-      global:notes               5d ago
+    ~/Documents/GitHub/sessman.nvim
+      coding        open, in lua/
 
-    Hosts (1)
+    global
+      notes         5d ago
+
+    Unnamed
+      ~/Documents/GitHub/ghostty
+
+    ssh
       ssh://myserver
 <
-Session:        this server's session, or "(no session)".
-Project:        the project you are in: where new sessions go.
-Servers         running Nvims: connecting is instant, and everything
-                (buffers, undo, terminals) is as you left it.
-Sessions        session files no server has: loading one starts a server
-                from the file, as it was at its last save.
-Hosts           the hosts in `~/.ssh/config`: <CR> runs
-                `:connect ssh://{host}` (|remote-ssh|, Nvim 0.13+).
+Session:   this session's name, "(autosave)" if it autosaves; "(unnamed)"
+           in an nvim without a session.
+Project:   the project you are in: where new sessions go.
 
-A remote-ssh session you detached from is listed under Servers as
-`ssh://{host}`, marked "ssh": <CR> attaches to it again.
+Then the sessions of each project: the project you are in first, "global"
+last. Next to each:
+    here          the session you are in
+    open          running: going there is instant, everything as you left it
+    not saved     it has no file yet: closing it or a reboot would lose it
+    3d ago        when it was last saved (not shown for open sessions that
+                  autosave: they are always saved)
+    folder gone   its project folder was moved or renamed: move it back,
+                  or delete the session
+    in lua/       its working directory, when it isn't the project's
 
-Each entry is written as in |sessman-targets|, `project:name` with the
-project's full path, so equal names in different projects are told apart.
-The project you are in comes first, "global" last.
+Unnamed      nvims without a session, by working directory.
+ssh          the hosts in `~/.ssh/config` (<CR> runs `:connect ssh://{host}`,
+             |remote-ssh|, Nvim 0.13+), and remote sessions you detached from
+             ("detached": <CR> attaches again).
 
-"(no session)" is a plain nvim: a server without a session. Its project is
-the root of its working directory (or the directory itself).
-`:Session save {name}` (or `s` on this one) gives it a session.
+The buffer refreshes when entered; |:edit| re-reads it.
 
-Next to each entry: "current" (in green, |hl-DiagnosticOk|) for this server;
-when its session file was last written ("2h ago"), or "not saved" (in
-|hl-WarningMsg|) for a server whose session has no file yet — stopping the
-server or a reboot would lose it; `s` saves it. A server's working directory
-is shown when it isn't the project root ("in lua/"). The buffer refreshes when
-entered; |:edit| re-reads it.
-
-The highlight groups are `sessmanCurrent`, `sessmanNotSaved`,
-`sessmanNoSession`, `sessmanProject` and `sessmanSection`; link them to others
-to restyle, e.g. `:hi link sessmanCurrent String`.
+The highlight groups are `sessmanCurrent` (here), `sessmanOpen`,
+`sessmanNotSaved`, `sessmanMissing` (folder gone), `sessmanProject`,
+`sessmanSection` and `sessmanNoSession`; link them to others to restyle,
+e.g. `:hi link sessmanCurrent String`.
 
                                                                 *sessman-maps*
-<CR>        Connect to the server under the cursor, or load the session
-            under the cursor into a new server.
-s           Save its session (also another server's), asking first if that
-            overwrites its session file. On this plain nvim, start
-            `:Session save ` for you to type its name. On a session without
-            a server, or another plain nvim, it says what to do instead.
-S           Same with its own ShaDa |sessman-shada|: on this plain nvim it
-            starts `:Session save ++shada `.
-X           Stop its server; the session file stays. Stopping this server
-            connects you to the previous one, with this list open, or quits.
-D           Delete its session: remove the session file, stopping its server
-            if it has one.
-{Visual}X   Stop the selected servers, with one question.
+<CR>        Go to the session under the cursor.
+s           Save it (also another open session), asking first if that
+            overwrites its file. On this unnamed nvim, start `:Session save `
+            for you to type its name.
+X           Close it: its nvim quits, its file stays. Closing this session
+            takes you to the previous one, with this list open, or quits.
+D           Delete it: its file, closing it if it's open.
+{Visual}X   Close the selected sessions, with one question.
 {Visual}D   Delete the selected sessions, with one question.
-co<Space>   Start `:Session connect ` on the command line.
-cl<Space>   Start `:Session load ` on the command line.
+co<Space>   Start `:Session open ` on the command line.
 cn<Space>   Start `:Session new ` on the command line.
 cs<Space>   Start `:Session save ` on the command line.
-)  (        Next/previous entry.
-]]  [[      Next/previous section.
-gq          Close the buffer.
+)  (        Next/previous session.
+]]  [[      Next/previous project.
+gq          Close the list.
 g?          Show this help.
 
 ==============================================================================
@@ -284,55 +302,97 @@ files, so 'sessionoptions' decides what they contain.
 >lua
     vim.g.sessman_exclude = { "R-console", "term://*:julia*" }
 <
-Use it for consoles a plugin must start itself, like R.nvim's R console or a
-REPL: restored from a session file, they would come back empty or not
-connected to their plugin. Excluded buffers are not touched while the server
-runs; only the file leaves them out. When a server is started from the
-session their windows are gone, and the plugin can open its own console (for
-R.nvim, see its `auto_start`).
+Use it for consoles a plugin must start itself and that don't set
+|b:sessman_restore|, like R.nvim's R console: restored, they would run again
+but not be connected to their plugin. Excluded buffers are not touched while
+the session is open; only the file leaves them out. When the session is
+opened from its file their windows are gone, and the plugin can open its own
+console (for R.nvim, see its `auto_start`).
+
+*g:sessman_shada*
+                Give every session its own |shada| file (registers, marks,
+                command history), saved with it; else sessions share your
+                global ShaDa. Default: false. A session that has one keeps
+                it either way.
+
+*g:sessman_autosave*
+                Keep the session file up to date: save soon after windows,
+                tab pages or the buffer list change, after writing a file,
+                when you leave the session and when it closes. Only for a
+                session that has been saved once; it never gives a plain
+                nvim a session. Default: false.
+>lua
+    vim.g.sessman_autosave = true
+<
+*g:sessman_scrollback*
+                Lines of text saved per terminal (|sessman-terminals|), 0 for
+                none. Default: 2000.
+
+*g:sessman_programs*
+                Programs that run again on their own when a shell they ran
+                in is restored (|sessman-terminals|), matched by name.
+                Default: viewers, pagers, monitors, editors, REPLs, ssh: >lua
+    { "htop", "btop", "top", "atop", "nvtop", "glances",
+      "less", "more", "most", "man", "tail", "watch", "journalctl",
+      "ssh", "mosh", "vi", "vim", "nvim", "nano", "emacs",
+      "lazygit", "tig", "ranger", "nnn", "lf", "yazi", "mc",
+      "python", "python3", "ipython", "R", "radian", "julia", "node",
+      "lua", "ghci", "irb", "psql", "sqlite3", "bc" }
+<                A list replaces it; to add to it: >lua
+    vim.g.sessman_programs = vim.list_extend(
+      vim.deepcopy(require("sessman.terminal").programs), { "k9s" })
+<
+*g:sessman_scope*
+                Run open sessions in a systemd scope of their own (Linux with
+                systemd only): set to false to keep them in the terminal's.
+                Default: true.
 
 No mappings are defined; for instance: >lua
     vim.keymap.set("n", "<leader>ss", "<Cmd>Session<CR>",
-      { desc = "Sessions and servers" })
-    vim.keymap.set("n", "<leader>sc", "<Cmd>Session connect<CR>",
-      { desc = "Connect to a server" })
-    vim.keymap.set("n", "<leader>sl", "<Cmd>Session load<CR>",
-      { desc = "Load a session" })
+      { desc = "Sessions" })
+    vim.keymap.set("n", "<leader>so", "<Cmd>Session open<CR>",
+      { desc = "Open a session" })
+    vim.keymap.set("n", "<leader>s-", "<Cmd>Session -<CR>",
+      { desc = "Previous session" })
     vim.keymap.set("n", "<leader>sw", "<Cmd>Session save<CR>",
-      { desc = "Write session" })
-    vim.keymap.set("n", "<leader>s-", "<Cmd>Session connect -<CR>",
-      { desc = "Previous server" })
+      { desc = "Save session" })
 <
-Servers started from sessions have no UI at first; see |sessman-headless| for
-config (like ui2) that needs one.
+To start the day with the list: `nvim +Session`.
+
+Sessions opened from their file have no UI at first; see |sessman-headless|
+for config (like ui2) that needs one.
 
 ==============================================================================
 LUA API                                                          *sessman-api*
 
 require("sessman") ~
 
-  connect([{target}])  Same as `:Session connect [target]`.
-  load([{target}])     Same as `:Session load [target]`.
+  go([{target}], [{opts}])
+                       Same as `:Session open [target]`. {opts}: `bang`
+                       (create without asking).
   new({target})        Same as `:Session new {target}`.
   save([{target}], [{opts}])
-                       Same as `:Session save`. {opts}: `bang`, `shada`.
-  stop({entry}, ...)   Stop the server of an entry of list() (or a list).
+                       Same as `:Session save`. {opts}: `bang`, `shada`
+                       (give it its own ShaDa).
+  autosave()           Save if |g:sessman_autosave| is on and the session
+                       has a file.
+  stop({entry}, ...)   Close an open session, an entry of list() (or a list).
   delete({entry})      Delete the session of an entry of list() (or a list).
-  list()               Servers and sessions: tables with `project` (false
-                       when global), `name`, `file`, `sock`, and `saved` (has
-                       a session file), `server` (has a server), `current`,
-                       `cwd`, and `plain` (a server without a session) when
-                       true.
-  current()            This server's session, or nil in a plain nvim.
+  list()               Sessions and unnamed nvims: tables with `project`
+                       (false when global), `name`, `file`, `sock`, and
+                       `saved` (has a file), `server` (is open), `current`,
+                       `cwd`, `missing` (its project folder is gone) and
+                       `plain` (an unnamed nvim) when true.
+  current()            This session, or nil in an unnamed nvim.
 
-*g:sessman_session* is `{ project = ..., name = ... }` in a server that has a
-session, e.g. for a statusline. |v:this_session| is its session file, once
+*g:sessman_session* is `{ project = ..., name = ... }` in a session, e.g. for
+a statusline. |v:this_session| is its session file, once
 written or read.
 
 ==============================================================================
 HEADLESS START                                              *sessman-headless*
 
-A server started by `:Session load` (or `:Session new`) is a headless Nvim:
+A session opened from its file (or created) by sessman is a headless Nvim:
 your config runs before your terminal |:connect|s, so no UI is attached yet
 (`#vim.api.nvim_list_uis() == 0`). Config that needs a UI at startup won't
 see one. For example `require("vim._core.ui2").enable()` does nothing
@@ -347,7 +407,7 @@ Run such config on |UIEnter| when Nvim starts without a UI: >lua
       vim.api.nvim_create_autocmd("UIEnter", { once = true, callback = ui2 })
     end
 <
-A plain `nvim` behaves as before. A plain nvim given a session with
+An nvim you start as usual behaves as before. One given a session with
 `:Session save {name}` is not affected: it started with a UI.
 
 ==============================================================================
@@ -357,7 +417,13 @@ A server that has a session listens on a socket in `stdpath("run") ..
 "/sessman/"` and keeps a small status file next to it (working directory,
 pid, when it was last left), so listing never waits on a busy server.
 Starting one runs `nvim --headless --listen {socket}` with the session and
-ShaDa files, then |:connect|s to it.
+ShaDa files (in its own scope: `systemd-run --user --scope`), then
+|:connect|s to it. A plain nvim that is given a session is moved into a scope
+of its own through systemd's StartTransientUnit (`busctl`).
+
+While a session file is written, each terminal is replaced by a placeholder
+buffer named `sessman://terminal/{n}`; after the file is loaded
+(|SessionLoadPost|), the placeholders become the terminals again.
 
 The server half is adapted from servery.nvim
 (https://github.com/wurli/servery.nvim, MIT, (c) servery.nvim authors).
