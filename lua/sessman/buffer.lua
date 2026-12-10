@@ -1,53 +1,24 @@
---- The :Session buffer, like fugitive's summary buffer.
+--- The :Session buffer, like fugitive's summary buffer: the sessions of this
+--- nvim's project.
 
 local M = {}
 
 local api, fn = vim.api, vim.fn
 
-local function uv_stat(path)
-  return vim.uv.fs_stat(path) ~= nil
-end
-
 M.name = "sessman://sessions"
 
----@type table<integer, { entries: table<integer, sessman.Entry>, groups: integer[] }>
+---@type table<integer, { entries: table<integer, sessman.Entry> }>
 local state = {}
-
-local function ago(t)
-  local d = os.time() - t
-  for _, unit in ipairs({ { 86400, "d" }, { 3600, "h" }, { 60, "m" } }) do
-    if d >= unit[1] then
-      return ("%d%s ago"):format(math.floor(d / unit[1]), unit[2])
-    end
-  end
-  return "just now"
-end
 
 --- What's next to an entry: where it stands, in words.
 ---@param s sessman.Entry
 local function details(s)
-  local out = {}
-  if s.current then
-    out[#out + 1] = "here"
-  elseif s.server and not s.plain then
-    out[#out + 1] = "open"
-  end
-  if s.plain then
-    out[#out + 1] = s.ssh and "detached" or nil
-    return table.concat(out, ", ")
-  end
-  if s.missing then
-    out[#out + 1] = "folder gone"
-  end
+  local out = { s.current and "here" or nil }
   if not s.saved then
     out[#out + 1] = "not saved"
-  elseif not (s.server and vim.g.sessman_autosave) then
-    -- (an open session that autosaves is always saved: no time to show)
-    out[#out + 1] = ago(s.mtime or os.time())
-  end
-  if s.server and s.cwd and s.cwd ~= s.project then
-    local rel = s.project and vim.fs.relpath(s.project, s.cwd)
-    out[#out + 1] = "in " .. (rel and (rel .. "/") or fn.fnamemodify(s.cwd, ":~"))
+  elseif not (s.current and vim.g.sessman_autosave) then
+    -- (this session, autosaving, is always saved: no time to show)
+    out[#out + 1] = require("sessman").ago(s.mtime or os.time())
   end
   return table.concat(out, ", ")
 end
@@ -56,71 +27,34 @@ local function pad(text, width)
   return text .. (" "):rep(width - fn.strdisplaywidth(text))
 end
 
---- One group per project, with its sessions (the project you are in first,
---- "global" last), then "Unnamed" (nvims without a session) and "ssh".
 ---@param buf integer
 function M.render(buf)
   local sessman = require("sessman")
-  local here = sessman.here()
-
-  local groups, by_title = {}, {}
-  local function group(title, rank)
-    if not by_title[title] then
-      by_title[title] = { title = title, rank = rank, list = {} }
-      groups[#groups + 1] = by_title[title]
-    end
-    return by_title[title]
-  end
-  local labels = {}
-  for _, s in ipairs(sessman.list()) do
-    if s.ssh then
-      labels[s] = s.name
-      table.insert(group("ssh", 5).list, s)
-    elseif s.plain then
-      local project = sessman.project_of(s)
-      labels[s] = fn.fnamemodify(s.cwd or project or "", ":~")
-      table.insert(group("Unnamed", 4).list, s)
-    else
-      labels[s] = s.name
-      local title = s.project and fn.fnamemodify(s.project, ":~") or "global"
-      table.insert(group(title, s.project == here and 1 or s.project and 2 or 3).list, s)
-    end
-  end
-  for _, h in ipairs(sessman.hosts()) do
-    labels[h] = h.name
-    table.insert(group("ssh", 5).list, h)
-  end
-  table.sort(groups, function(a, b)
-    if a.rank ~= b.rank then
-      return a.rank < b.rank
-    end
-    return a.title < b.title
+  local list = sessman.list()
+  table.sort(list, function(a, b)
+    return a.name < b.name
   end)
 
   local cur = sessman.current()
   local session = cur and cur.name or "(unnamed)"
-  if cur and vim.g.sessman_autosave and uv_stat(cur.file) then
+  if cur and vim.g.sessman_autosave and vim.uv.fs_stat(cur.file) then
     session = session .. "  (autosave)"
   end
   local lines = {
     "Session: " .. session,
-    "Project: " .. fn.fnamemodify(here, ":~"),
+    "Project: " .. fn.fnamemodify(sessman.project(), ":~"),
     "Help:    g?",
   }
-  local width = 0
-  for _, s in pairs(labels) do
-    width = math.max(width, fn.strdisplaywidth(s))
-  end
-  local st = { entries = {}, groups = {} }
-  for _, g in ipairs(groups) do
-    table.sort(g.list, function(a, b)
-      return labels[a] < labels[b]
-    end)
+  local st = { entries = {} }
+  if #list > 0 then
+    local width = 0
+    for _, s in ipairs(list) do
+      width = math.max(width, fn.strdisplaywidth(s.name))
+    end
     lines[#lines + 1] = ""
-    lines[#lines + 1] = g.title
-    st.groups[#st.groups + 1] = #lines
-    for _, s in ipairs(g.list) do
-      lines[#lines + 1] = (("  " .. pad(labels[s], width) .. "  " .. details(s)):gsub("%s+$", ""))
+    lines[#lines + 1] = ("Sessions (%d)"):format(#list)
+    for _, s in ipairs(list) do
+      lines[#lines + 1] = (("  " .. pad(s.name, width) .. "  " .. details(s)):gsub("%s+$", ""))
       st.entries[#lines] = s
     end
   end
@@ -188,21 +122,10 @@ function M.read(buf)
     buffer = buf,
     once = true,
     callback = function()
+      state[buf] = nil
       vim.schedule(function()
         pcall(api.nvim_del_augroup_by_id, group)
       end)
-    end,
-  })
-  -- "Project:" follows the working directory
-  api.nvim_create_autocmd("DirChanged", {
-    group = group,
-    callback = function()
-      if not api.nvim_buf_is_valid(buf) then
-        return true -- deletes this autocmd
-      end
-      if fn.bufwinid(buf) ~= -1 then
-        M.render(buf)
-      end
     end,
   })
 
@@ -223,41 +146,25 @@ function M.read(buf)
     end
   end
 
-  local function save()
-    return act(function(s)
-      local session_server = s.server and not s.plain
-      if session_server and s.saved and fn.confirm("Overwrite the saved session " .. s.name .. "?", "&Yes\n&No", 2) ~= 1 then
-        return
-      end
-      if s.current and s.plain then
-        -- Fill in the command for the name: it teaches the command
-        api.nvim_feedkeys(":Session save ", "ni", false)
-      elseif s.current then
-        sessman.save()
-        if not api.nvim_buf_is_valid(buf) then
-          M.open("") -- save() closed it
-        end
-      elseif not session_server then
-        local why = s.plain and "unnamed: go there (<CR>) and :Session save {name}"
-          or (s.name .. " isn't open: open it (<CR>) to save it")
-        api.nvim_echo({ { "sessman: " .. why } }, false, {})
-      else
-        sessman.save_remote(s)
-        vim.defer_fn(function()
-          if api.nvim_buf_is_valid(buf) then
-            M.render(buf)
-          end
-        end, 300)
-      end
-    end)
-  end
-
-  map("<CR>", act(sessman.open), "Open session")
-  map("s", save(), "Save session")
-  local function stop(s)
-    sessman.stop(s, false, true) -- reopen the list where we land
-  end
-  map("X", act(stop), "Stop (close) session")
+  map("<CR>", act(function(s)
+    sessman.switch(s.name)
+  end), "Switch to session")
+  local save = act(function(s)
+    if not s.current then
+      return api.nvim_echo({ { "sessman: " .. s.name .. " isn't this session: switch to it (<CR>) to save it" } }, false, {})
+    end
+    sessman.save()
+    if not api.nvim_buf_is_valid(buf) then
+      M.open("") -- save() closed it
+    end
+  end)
+  map("s", function()
+    if not sessman.current() then
+      -- Unnamed: fill in the command for the name; it teaches the command
+      return api.nvim_feedkeys(":Session save ", "ni", false)
+    end
+    save()
+  end, "Save session")
   map("D", act(sessman.delete), "Delete session")
 
   --- Visual mode: an action on all the selected entries, then a refresh.
@@ -277,32 +184,19 @@ function M.read(buf)
       end
     end
   end
-  vim.keymap.set("x", "X", selected(stop), { buffer = buf, desc = "Stop the selected sessions" })
   vim.keymap.set("x", "D", selected(sessman.delete), { buffer = buf, desc = "Delete the selected sessions" })
   vim.keymap.set("n", "co<Space>", ":Session open ", { buffer = buf, desc = "Populate :Session open" })
   vim.keymap.set("n", "cn<Space>", ":Session new ", { buffer = buf, desc = "Populate :Session new" })
   vim.keymap.set("n", "cs<Space>", ":Session save ", { buffer = buf, desc = "Populate :Session save" })
+  vim.keymap.set("n", "cp<Space>", ":Session project ", { buffer = buf, desc = "Populate :Session project" })
   map(")", function()
     jump(vim.fn.sort(vim.tbl_keys(state[buf].entries), "n"), 1)
   end, "Next session")
   map("(", function()
     jump(vim.fn.sort(vim.tbl_keys(state[buf].entries), "n"), -1)
   end, "Previous session")
-  map("]]", function()
-    jump(state[buf].groups, 1)
-  end, "Next group")
-  map("[[", function()
-    jump(state[buf].groups, -1)
-  end, "Previous group")
   map("gq", "<Cmd>bwipeout<CR>", "Close")
   map("g?", "<Cmd>help sessman-maps<CR>", "Help")
-
-  api.nvim_create_autocmd("BufWipeout", {
-    buffer = buf,
-    callback = function()
-      state[buf] = nil
-    end,
-  })
 end
 
 --- Without a position modifier, split at the screen's edge, like :Git.

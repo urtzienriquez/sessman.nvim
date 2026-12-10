@@ -112,13 +112,13 @@ describe("terminals", function()
     end
   end)
 
-  it("come back in a server started from the session", function()
+  it("come back when switching to the session", function()
     open_terminal({ "sh", "-c", "echo marker-three; exec sleep 100" })
     assert.is_true(wait_for(function()
       return buf_text(0):find("marker-three", 1, true) ~= nil
     end))
     sessman.save("mine")
-    -- The same files as another session, that has no server yet
+    -- The same files as another session
     local mine = sessman.current()
     local other = sessman.session(env.project, "other")
     local json, dir = terminal.sidecar(mine.file)
@@ -128,18 +128,11 @@ describe("terminals", function()
     vim.fn.mkdir(odir, "p")
     vim.fn.writefile(vim.fn.readfile(dir .. "/1.txt"), odir .. "/1.txt")
 
-    env.stub_connect()
-    sessman.load("other")
-    local remote = [[(function()
-      for _, b in ipairs(vim.api.nvim_list_bufs()) do
-        if vim.bo[b].buftype == "terminal" then
-          return table.concat(vim.api.nvim_buf_get_lines(b, 0, -1, false), "\n")
-        end
-      end
-      return ""
-    end)()]]
+    sessman.switch("other")
+    assert.equals("other", sessman.current().name)
     assert.is_true(wait_for(function()
-      local text = env.remote(other.sock, remote)
+      local term = terminal_bufs()[1]
+      local text = term and buf_text(term) or ""
       return text:find("marker-three", 1, true) and text:find("restored", 1, true)
     end, 5000))
   end)
@@ -246,13 +239,13 @@ describe("terminals", function()
   end)
 
   it("are removed with the session", function()
-    local s = env.write_session(env.project, "old")
+    local s = env.write_session("old")
     local json, dir = terminal.sidecar(s.file)
     vim.fn.writefile({ "{}" }, json)
     vim.fn.mkdir(dir, "p")
     vim.fn.writefile({ "x" }, dir .. "/1.txt")
     env.stub_confirm(1)
-    sessman.delete(sessman.resolve("old", sessman.list()))
+    sessman.delete(sessman.resolve("old"))
     assert.is_nil(vim.uv.fs_stat(s.file))
     assert.is_nil(vim.uv.fs_stat(json))
     assert.is_nil(vim.uv.fs_stat(dir))
@@ -306,7 +299,7 @@ describe("autosave", function()
 
   it("never overwrites a session that failed to load", function()
     vim.g.sessman_autosave = true
-    env.write_session(env.project, "broken", { "let g:before = 1", "nosuchcommand", "let g:after = 1" })
+    env.write_session("broken", { "let g:before = 1", "nosuchcommand", "let g:after = 1" })
     vim.g.sessman_session = { project = env.project, name = "broken" }
     sessman.load_file()
     assert.equals(1, vim.g.before)

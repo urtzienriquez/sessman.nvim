@@ -1,9 +1,11 @@
 local root = vim.fn.fnamemodify(debug.getinfo(1, "S").source:sub(2), ":p:h:h:h")
 
 describe("plugin/sessman.lua", function()
-  it("only defines commands and an autocmd, loading no module", function()
+  it("only defines commands and autocmds, loading no module", function()
     vim.cmd.source(root .. "/plugin/sessman.lua")
     assert.equals(1, vim.g.loaded_sessman)
+    assert.equals(vim.uv.cwd(), vim.g.sessman_cwd, "the project is where nvim started")
+    assert.equals(1, #vim.api.nvim_get_autocmds({ group = "sessman_autoload", event = "VimEnter" }))
 
     local cmds = vim.api.nvim_get_commands({})
     assert.is_not_nil(cmds.Session)
